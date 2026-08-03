@@ -1,0 +1,55 @@
+version: "3.9"
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: simplepanel-redis
+    ports:
+      - "6379:6379"
+
+  backend:
+    build:
+      context: ../backend
+    container_name: simplepanel-backend
+    working_dir: /app
+    environment:
+      APP_NAME: SimplePanel API
+      APP_ENV: dev
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      SECRET_KEY: change-me
+      DATABASE_URL: sqlite:///./simplepanel.db
+      REDIS_URL: redis://redis:6379/0
+      AWS_DEFAULT_REGION: us-east-1
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+
+  worker:
+    build:
+      context: ../backend
+    container_name: simplepanel-worker
+    working_dir: /app
+    command: celery -A app.tasks.celery_app.celery_app worker -l info
+    environment:
+      APP_NAME: SimplePanel API
+      APP_ENV: dev
+      SECRET_KEY: change-me
+      DATABASE_URL: sqlite:///./simplepanel.db
+      REDIS_URL: redis://redis:6379/0
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on:
+      - redis
+      - backend
+
+  frontend:
+    build:
+      context: ../frontend
+    container_name: simplepanel-frontend
+    environment:
+      VITE_API_BASE: http://localhost:8000
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
