@@ -134,6 +134,36 @@ class DoProvider:
             page += 1
         return items
 
+    def get_droplet(self, droplet_id: str) -> dict[str, Any] | None:
+        r = self.session.get(f"{self.base_url}/droplets/{droplet_id}", timeout=30)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        d = (r.json() or {}).get("droplet") or {}
+        if not d.get("id"):
+            return None
+        networks = d.get("networks", {})
+        ipv4 = ""
+        ipv6 = ""
+        for net in networks.get("v4", []):
+            if net.get("type") == "public":
+                ipv4 = net.get("ip_address", "")
+                break
+        for net in networks.get("v6", []):
+            if net.get("type") == "public":
+                ipv6 = net.get("ip_address", "")
+                break
+        return {
+            "external_id": str(d.get("id", "")),
+            "name": d.get("name", ""),
+            "status": d.get("status", ""),
+            "public_ipv4": ipv4,
+            "public_ipv6": ipv6,
+            "ipv6_enabled": bool(ipv6),
+            "region": (d.get("region") or {}).get("slug", ""),
+            "metadata": d,
+        }
+
     def start_droplet(self, droplet_id: str) -> dict[str, Any]:
         r = self.session.post(f"{self.base_url}/droplets/{droplet_id}/actions", json={"type": "power_on"}, timeout=30)
         r.raise_for_status()

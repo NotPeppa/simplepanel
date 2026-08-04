@@ -1,5 +1,5 @@
 import json
-from fastapi import APIRouter, Depends, Body
+from fastapi import APIRouter, BackgroundTasks, Body, Depends
 from sqlmodel import Session
 
 from app.core.database import get_session
@@ -17,8 +17,6 @@ from app.services.instances import (
     apply_action,
     add_aws_security_group_rule,
     remove_aws_security_group_rule,
-    sync_account_instances,
-    sync_all_instances,
     list_aws_ec2_instances_brief,
     get_aws_security_group,
     list_aws_lightsail_instances_brief,
@@ -26,7 +24,10 @@ from app.services.instances import (
     add_aws_lightsail_firewall_rule,
     remove_aws_lightsail_firewall_rule,
 )
-from app.services.jobs import create_job, update_job, add_audit_log
+from app.services.accounts import get_account, list_accounts
+from app.services.jobs import create_job, update_job, add_audit_log, find_active_sync_job
+from app.services.sync import refresh_instance
+from app.tasks.sync_runner import run_sync_job
 
 router = APIRouter(prefix="/api/v1/instances", tags=["instances"], dependencies=[Depends(require_api_key)])
 
@@ -55,10 +56,28 @@ def get_instances(
                 "ipv6_enabled": x.ipv6_enabled,
                 "account_id": x.account_id,
                 "metadata": json.loads(x.metadata_json or "{}"),
+                "updated_at": x.updated_at.isoformat() if x.updated_at else None,
             }
             for x in items
         ],
     }
+
+
+@router.post("/{instance_id}/refresh")
+def post_refresh_instance(instance_id: int, session: Session = Depends(get_session)):
+    result = refresh_instance(session, instance_id)
+    inst = result.get("instance") or {}
+    add_audit_log(
+        session,
+        operator="admin",
+        provider=str(inst.get("provider") or "mixed"),
+        action="refresh_instance",
+        target_type=str(inst.get("resource_type") or "instance"),
+        target_id=str(inst.get("external_id") or instance_id),
+        success=True,
+        detail=f"action={result.get('action')}",
+    )
+    return {"code": 20000, "message": "ok", "data": result}
 
 
 @router.delete("/{instance_id}")
@@ -181,20 +200,39 @@ def post_instance_action(payload: InstanceActionRequest, session: Session = Depe
         raise
 
 
+def _enqueue_sync_job(session: Session, account, background_tasks: BackgroundTasks) -> dict:
+    active = find_active_sync_job(session, account.id)
+    if active:
+        return {"account_id": account.id, "job_id": active.id}
+
+    job = create_job(
+        session,
+        provider=account.provider,
+        action="sync",
+        target_type="account",
+        target_id=str(account.id),
+        request_payload={"account_id": account.id},
+    )
+    background_tasks.add_task(run_sync_job, account.id, job.id)
+    return {"account_id": account.id, "job_id": job.id}
+
+
 @router.post("/sync")
 def post_sync_instances(
+    background_tasks: BackgroundTasks,
     account_id: int | None = Body(default=None, embed=True),
     session: Session = Depends(get_session),
 ):
+    jobs: list[dict] = []
     if account_id:
-        items = sync_account_instances(session, account_id)
-        return {"code": 20000, "message": "ok", "data": {"account_id": account_id, "count": len(items)}}
-    result = sync_all_instances(session)
-    return {
-        "code": 20000,
-        "message": "ok",
-        "data": {"accounts": [{"account_id": aid, "count": len(items)} for aid, items in result.items()]},
-    }
+        account = get_account(session, account_id)
+        if not account:
+            return {"code": 40400, "message": "account not found", "data": {"jobs": []}}
+        jobs.append(_enqueue_sync_job(session, account, background_tasks))
+    else:
+        for account in list_accounts(session):
+            jobs.append(_enqueue_sync_job(session, account, background_tasks))
+    return {"code": 20000, "message": "accepted", "data": {"jobs": jobs}}
 
 
 @router.get("/aws/ec2/brief")

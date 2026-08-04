@@ -1,49 +1,12 @@
 import { createInstance, getAccounts, getInstanceOptions } from '../../api'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Rocket } from 'lucide-react'
 
-const AWS_REGION_LABELS = {
-  'us-east-1': '弗吉尼亚北部',
-  'us-east-2': '俄亥俄',
-  'us-west-1': '加州北部',
-  'us-west-2': '俄勒冈',
-  'ca-central-1': '加拿大中部',
-  'sa-east-1': '圣保罗',
-  'eu-west-1': '爱尔兰',
-  'eu-west-2': '伦敦',
-  'eu-west-3': '巴黎',
-  'eu-north-1': '斯德哥尔摩',
-  'eu-central-1': '法兰克福',
-  'eu-central-2': '苏黎世',
-  'eu-south-1': '米兰',
-  'eu-south-2': '西班牙',
-  'me-south-1': '巴林',
-  'me-central-1': '阿联酋',
-  'af-south-1': '开普敦',
-  'il-central-1': '特拉维夫',
-  'ap-south-1': '孟买',
-  'ap-south-2': '海得拉巴',
-  'ap-southeast-1': '新加坡',
-  'ap-southeast-2': '悉尼',
-  'ap-southeast-3': '雅加达',
-  'ap-southeast-4': '墨尔本',
-  'ap-southeast-5': '马来西亚',
-  'ap-southeast-6': '新西兰',
-  'ap-southeast-7': '泰国',
-  'ap-northeast-1': '东京',
-  'ap-northeast-2': '首尔',
-  'ap-northeast-3': '大阪',
-  'ap-east-1': '香港',
-  'ap-east-2': '台北',
-  'ca-west-1': '卡尔加里',
-  'mx-central-1': '墨西哥',
-}
-
-const formatRegionLabel = (id, provider) => {
-  if (provider === 'aws' && AWS_REGION_LABELS[id]) {
-    return `${AWS_REGION_LABELS[id]} - ${id}`
-  }
-  return id
-}
+import Button from '../../components/ui/Button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card'
+import { Field, Input, Select } from '../../components/ui/Field'
+import PageHeader from '../../components/ui/PageHeader'
+import { formatRegionLabel } from '../../lib/regions'
 
 const normalizeOptions = (items) => {
   if (!Array.isArray(items)) return []
@@ -68,18 +31,10 @@ const resolveOptionId = (items, value) => {
   return match?.id || value
 }
 
-const resolveOptionLabel = (items, value) => {
-  if (!value) return value
-  const match = items.find((x) => x.id === value || x.name === value)
-  if (match) return match.name
-  const keyword = value.toLowerCase()
-  const fuzzy = items.find((x) => `${x.name} ${x.id}`.toLowerCase().includes(keyword))
-  return fuzzy?.name || value
-}
-
 export default function CreatePage() {
   const [accounts, setAccounts] = useState([])
   const optionsRequestRef = useRef(0)
+  const [submitting, setSubmitting] = useState(false)
   const [options, setOptions] = useState({
     resource_types: [
       { id: 'ec2', name: 'ec2' },
@@ -111,7 +66,7 @@ export default function CreatePage() {
 
   const selectedAccount = useMemo(
     () => accounts.find((x) => String(x.id) === String(form.account_id)),
-    [accounts, form.account_id]
+    [accounts, form.account_id],
   )
 
   useEffect(() => {
@@ -191,6 +146,20 @@ export default function CreatePage() {
     })
   }, [form.account_id, form.resource_type, form.region, selectedAccount, form.provider])
 
+  const selectedSpec = useMemo(() => {
+    const selected = options.sizes.find((x) => x.id === form.size)
+    if (!selected?.spec) return null
+    const memory = selected.spec.memory_gb ? `${selected.spec.memory_gb} GB` : '-'
+    const cpu = selected.spec.cpu ?? '-'
+    const disk = selected.spec.disk_gb ? `${selected.spec.disk_gb} GB` : '-'
+    const transfer = selected.spec.transfer_gb
+      ? `${selected.spec.transfer_gb} GB/月`
+      : selected.spec.transfer_tb
+        ? `${selected.spec.transfer_tb} TB/月`
+        : selected.spec.transfer || '-'
+    return `Memory ${memory} · CPU ${cpu} · Disk ${disk} · Transfer ${transfer}`
+  }, [options.sizes, form.size])
+
   const submit = async (e) => {
     e.preventDefault()
     const payload = {
@@ -209,6 +178,7 @@ export default function CreatePage() {
         key_name: payload.key_name,
       }
     }
+    setSubmitting(true)
     try {
       const result = await createInstance(payload)
       if (result?.code && result.code !== 20000) {
@@ -220,254 +190,217 @@ export default function CreatePage() {
     } catch (err) {
       const message = err?.response?.data?.message || err?.message || '创建失败'
       alert(message)
+    } finally {
+      setSubmitting(false)
     }
   }
 
+  const isLightsail = form.provider === 'aws' && form.resource_type === 'lightsail'
+  const isEc2 = form.provider === 'aws' && form.resource_type === 'ec2'
+
   return (
-    <section className="space-y-4">
-      <h2 className="text-lg font-bold">创建实例</h2>
-      <form onSubmit={submit} className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">账号</span>
-          <select
-            value={form.account_id}
-            onChange={(e) => setForm({ ...form, account_id: e.target.value })}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">请选择</option>
-            {accounts.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name} ({x.provider})
-              </option>
-            ))}
-          </select>
-        </label>
+    <section className="space-y-5">
+      <PageHeader
+        title="创建实例"
+        description="选择账号与规格后提交创建任务。创建结果可在任务中心查看。"
+      />
 
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">厂商</span>
-          <input
-            value={form.provider}
-            disabled
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-400 outline-none"
-          />
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">资源类型</span>
-          <select
-            value={form.resource_type}
-            onChange={(e) =>
-              setForm((prev) => ({
-                ...prev,
-                resource_type: e.target.value,
-                image: '',
-                size: '',
-                key_name: '',
-              }))
-            }
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">请选择</option>
-            {options.resource_types.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">区域</span>
-          <select
-            value={form.region}
-            onChange={(e) =>
-              setForm((prev) => ({
-                ...prev,
-                region: e.target.value,
-                image: '',
-                size: '',
-              }))
-            }
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">请选择</option>
-            {options.regions.map((x) => (
-              <option key={x.id} value={x.id}>
-                {formatRegionLabel(x.id, form.provider) || x.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">实例名称</span>
-          <input
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          />
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">镜像</span>
-          {form.provider === 'aws' && form.resource_type === 'lightsail' ? (
-            <select
-              value={form.image}
-              onChange={(e) => setForm({ ...form, image: e.target.value })}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              <option value="">请选择</option>
-              {options.images.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <>
-              <input
-                list="image-options"
-                value={form.image}
-                onChange={(e) => setForm({ ...form, image: e.target.value })}
-                onBlur={(e) => setForm((prev) => ({ ...prev, image: resolveOptionId(options.images, e.target.value) }))}
-                placeholder="输入镜像名称或ID"
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none transition-all placeholder:text-zinc-500 hover:opacity-80"
-              />
-              <datalist id="image-options">
-                {options.images.map((x) => (
-                  <option key={x.id} value={x.id} label={x.name} />
-                ))}
-              </datalist>
-            </>
-          )}
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">规格</span>
-          {form.provider === 'aws' && form.resource_type === 'lightsail' ? (
-            <select
-              value={form.size}
-              onChange={(e) => setForm({ ...form, size: e.target.value })}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              <option value="">请选择</option>
-              {options.sizes.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <>
-              <input
-                list="size-options"
-                value={form.size}
-                onChange={(e) => setForm({ ...form, size: e.target.value })}
-                onBlur={(e) => setForm((prev) => ({ ...prev, size: resolveOptionId(options.sizes, e.target.value) }))}
-                placeholder="输入规格名称或ID"
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none transition-all placeholder:text-zinc-500 hover:opacity-80"
-              />
-              <datalist id="size-options">
-                {options.sizes.map((x) => (
-                  <option key={x.id} value={x.id} label={x.name} />
-                ))}
-              </datalist>
-            </>
-          )}
-          {options.sizes.length > 0 && (
-            <div className="mt-1 text-xs text-zinc-500">
-              {(() => {
-                const selected = options.sizes.find((x) => x.id === form.size)
-                if (!selected?.spec) return null
-                const memory = selected.spec.memory_gb ? `${selected.spec.memory_gb} GB` : '-'
-                const cpu = selected.spec.cpu ?? '-'
-                const disk = selected.spec.disk_gb ? `${selected.spec.disk_gb} GB` : '-'
-                const transfer = selected.spec.transfer_gb
-                  ? `${selected.spec.transfer_gb} GB/月`
-                  : selected.spec.transfer_tb
-                    ? `${selected.spec.transfer_tb} TB/月`
-                    : selected.spec.transfer || '-'
-                return `Memory ${memory} / Processing ${cpu} / Storage ${disk} / Transfer ${transfer}`
-              })()}
-            </div>
-          )}
-        </label>
-
-        {form.provider === 'aws' && form.resource_type === 'ec2' && (
-          <>
-            <label className="text-sm">
-              <span className="mb-1 block text-zinc-300">密钥对</span>
-              <select
-                value={form.key_name}
-                onChange={(e) => setForm({ ...form, key_name: e.target.value })}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>实例配置</CardTitle>
+            <CardDescription>选项会随账号、资源类型与区域联动刷新。</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="账号" required>
+              <Select
+                value={form.account_id}
+                onChange={(e) => setForm({ ...form, account_id: e.target.value })}
               >
                 <option value="">请选择</option>
-                {options.key_pairs.map((x) => (
+                {accounts.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name} ({x.provider})
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="厂商">
+              <Input value={form.provider || '-'} disabled />
+            </Field>
+
+            <Field label="资源类型" required>
+              <Select
+                value={form.resource_type}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    resource_type: e.target.value,
+                    image: '',
+                    size: '',
+                    key_name: '',
+                  }))
+                }
+              >
+                <option value="">请选择</option>
+                {options.resource_types.map((x) => (
                   <option key={x.id} value={x.id}>
                     {x.name}
                   </option>
                 ))}
-              </select>
-            </label>
+              </Select>
+            </Field>
 
-            <label className="text-sm">
-              <span className="mb-1 block text-zinc-300">硬盘大小（GB）</span>
-              <input
+            <Field label="区域" required>
+              <Select
+                value={form.region}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    region: e.target.value,
+                    image: '',
+                    size: '',
+                  }))
+                }
+              >
+                <option value="">请选择</option>
+                {options.regions.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {formatRegionLabel(x.id, form.provider) || x.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="实例名称" required>
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </Field>
+
+            <Field label="镜像" required>
+              {isLightsail ? (
+                <Select value={form.image} onChange={(e) => setForm({ ...form, image: e.target.value })}>
+                  <option value="">请选择</option>
+                  {options.images.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <>
+                  <Input
+                    list="image-options"
+                    value={form.image}
+                    onChange={(e) => setForm({ ...form, image: e.target.value })}
+                    onBlur={(e) => setForm((prev) => ({ ...prev, image: resolveOptionId(options.images, e.target.value) }))}
+                    placeholder="输入镜像名称或 ID"
+                  />
+                  <datalist id="image-options">
+                    {options.images.map((x) => (
+                      <option key={x.id} value={x.id} label={x.name} />
+                    ))}
+                  </datalist>
+                </>
+              )}
+            </Field>
+
+            <Field label="规格" required hint={selectedSpec || undefined}>
+              {isLightsail ? (
+                <Select value={form.size} onChange={(e) => setForm({ ...form, size: e.target.value })}>
+                  <option value="">请选择</option>
+                  {options.sizes.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <>
+                  <Input
+                    list="size-options"
+                    value={form.size}
+                    onChange={(e) => setForm({ ...form, size: e.target.value })}
+                    onBlur={(e) => setForm((prev) => ({ ...prev, size: resolveOptionId(options.sizes, e.target.value) }))}
+                    placeholder="输入规格名称或 ID"
+                  />
+                  <datalist id="size-options">
+                    {options.sizes.map((x) => (
+                      <option key={x.id} value={x.id} label={x.name} />
+                    ))}
+                  </datalist>
+                </>
+              )}
+            </Field>
+
+            {isEc2 && (
+              <>
+                <Field label="密钥对">
+                  <Select value={form.key_name} onChange={(e) => setForm({ ...form, key_name: e.target.value })}>
+                    <option value="">请选择</option>
+                    {options.key_pairs.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="硬盘大小（GB）" hint="留空使用镜像默认大小">
+                  <Input
+                    type="number"
+                    min="1"
+                    value={form.extra?.disk_size_gb ?? ''}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        extra: {
+                          ...form.extra,
+                          disk_size_gb: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="例如 20"
+                  />
+                </Field>
+              </>
+            )}
+
+            {isLightsail && (
+              <Field label="密钥对">
+                <Select value={form.key_name} onChange={(e) => setForm({ ...form, key_name: e.target.value })}>
+                  <option value="">请选择</option>
+                  {options.key_pairs.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+
+            <Field label="数量" required>
+              <Input
                 type="number"
                 min="1"
-                value={form.extra?.disk_size_gb ?? ''}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    extra: {
-                      ...form.extra,
-                      disk_size_gb: e.target.value,
-                    },
-                  })
-                }
-                placeholder="留空使用镜像默认大小"
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all placeholder:text-zinc-500 hover:opacity-80"
+                value={form.count}
+                onChange={(e) => setForm({ ...form, count: e.target.value })}
               />
-            </label>
-          </>
-        )}
+            </Field>
 
-        {form.provider === 'aws' && form.resource_type === 'lightsail' && (
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">密钥对</span>
-            <select
-              value={form.key_name}
-              onChange={(e) => setForm({ ...form, key_name: e.target.value })}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              <option value="">请选择</option>
-              {options.key_pairs.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">数量</span>
-          <input
-            type="number"
-            min="1"
-            value={form.count}
-            onChange={(e) => setForm({ ...form, count: e.target.value })}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          />
-        </label>
-
-        <div className="md:col-span-2">
-          <button className="rounded-xl border border-violet-500/40 bg-violet-600/80 px-4 py-2 text-sm font-semibold transition-all hover:opacity-80">
-            提交创建
-          </button>
-        </div>
-      </form>
+            <div className="md:col-span-2 pt-1">
+              <Button type="submit" loading={submitting} disabled={submitting}>
+                <Rocket size={14} aria-hidden />
+                提交创建
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
     </section>
   )
 }

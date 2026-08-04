@@ -13,10 +13,27 @@ AWS_CLIENT_CONFIG = Config(ignore_configured_endpoint_urls=True)
 class AwsProvider:
     @staticmethod
     def _extract_instance_name(instance: dict[str, Any]) -> str:
-        for tag in instance.get("Tags", []) or []:
-            if tag.get("Key") == "Name":
-                return tag.get("Value", "")
+        for key in ("Tags", "TagList", "tags"):
+            for tag in instance.get(key, []) or []:
+                if not isinstance(tag, dict):
+                    continue
+                tag_key = tag.get("Key") or tag.get("key") or ""
+                if str(tag_key).lower() == "name":
+                    value = tag.get("Value") or tag.get("value") or ""
+                    if value:
+                        return str(value)
         return ""
+
+    @staticmethod
+    def _region_from_az(availability_zone: str | None, fallback: str = "") -> str:
+        az = (availability_zone or "").strip()
+        if not az:
+            return fallback
+        # us-east-2a -> us-east-2; ap-northeast-1a -> ap-northeast-1
+        if az[-1].isalpha() and len(az) > 1 and az[-2].isdigit():
+            return az[:-1]
+        return fallback or az
+
     def __init__(self, credentials_json: str, region: str):
         creds = json.loads(credentials_json)
         self.region = region
@@ -209,12 +226,63 @@ class AwsProvider:
                         result[instance_id] = {
                             "external_id": instance_id,
                             "name": self._extract_instance_name(inst) or instance_id,
+                            "region": self._region_from_az(
+                                (inst.get("Placement") or {}).get("AvailabilityZone"),
+                                self.region,
+                            ),
                             "status": inst.get("State", {}).get("Name", ""),
                             "public_ipv4": inst.get("PublicIpAddress", ""),
                             "public_ipv6": ipv6,
+                            "ipv6_enabled": bool(ipv6),
                             "metadata": inst,
                         }
         return result
+
+    def _normalize_lightsail_instance(self, inst: dict[str, Any], fallback_name: str = "") -> dict[str, Any] | None:
+        name = str(inst.get("name") or fallback_name or "").strip()
+        if not name:
+            return None
+        location = inst.get("location") or {}
+        region = str(location.get("regionName") or self.region or "").strip()
+        ipv4 = inst.get("publicIpAddress", "")
+        ipv6 = ""
+        for addr in inst.get("ipv6Addresses", []) or []:
+            if addr:
+                ipv6 = addr
+                break
+        return {
+            "external_id": name,
+            "name": name,
+            "region": region,
+            "status": (inst.get("state") or {}).get("name", ""),
+            "public_ipv4": ipv4,
+            "public_ipv6": ipv6,
+            "ipv6_enabled": bool(ipv6),
+            "metadata": inst,
+        }
+
+    def get_lightsail_instance(self, instance_name: str) -> dict[str, Any] | None:
+        try:
+            resp = self.lightsail.get_instance(instanceName=instance_name)
+            return self._normalize_lightsail_instance(resp.get("instance") or {}, instance_name)
+        except (ClientError, SSLError) as exc:
+            if isinstance(exc, ClientError):
+                code = exc.response.get("Error", {}).get("Code", "")
+                if code in {"NotFoundException", "InvalidInputException"}:
+                    return None
+                # Some IAM policies allow GetInstances but not GetInstance; fall back to list.
+                if code in {"AccessDeniedException", "UnauthorizedOperation"}:
+                    logging.info(
+                        "lightsail GetInstance denied, fallback to GetInstances: region=%s name=%s",
+                        self.region,
+                        instance_name,
+                    )
+                    for item in self.list_lightsail_instances():
+                        if item.get("external_id") == instance_name or item.get("name") == instance_name:
+                            return item
+                    return None
+            logging.warning("lightsail get_instance failed: region=%s name=%s err=%s", self.region, instance_name, exc)
+            raise
 
     def list_ec2_instances_brief(self) -> list[dict[str, Any]]:
         paginator = self.ec2.get_paginator("describe_instances")
@@ -234,6 +302,10 @@ class AwsProvider:
                         {
                             "id": instance_id,
                             "name": self._extract_instance_name(inst) or instance_id,
+                            "region": self._region_from_az(
+                                (inst.get("Placement") or {}).get("AvailabilityZone"),
+                                self.region,
+                            ),
                             "vpc_id": inst.get("VpcId", ""),
                             "security_groups": groups,
                         }
@@ -359,6 +431,10 @@ class AwsProvider:
                         {
                             "external_id": instance_id,
                             "name": self._extract_instance_name(inst) or instance_id,
+                            "region": self._region_from_az(
+                                (inst.get("Placement") or {}).get("AvailabilityZone"),
+                                self.region,
+                            ),
                             "status": inst.get("State", {}).get("Name", ""),
                             "public_ipv4": inst.get("PublicIpAddress", ""),
                             "public_ipv6": ipv6,
@@ -467,7 +543,11 @@ class AwsProvider:
 
         items: list[dict[str, Any]] = []
         for inst in resp.get("instances", []):
-            name = inst.get("name")
+            name = str(inst.get("name") or "").strip()
+            if not name:
+                continue
+            location = inst.get("location") or {}
+            region = str(location.get("regionName") or self.region or "").strip()
             bundle_id = inst.get("bundleId")
             if bundle_id and bundle_id in bundle_specs:
                 inst["spec"] = bundle_specs[bundle_id]
@@ -481,7 +561,8 @@ class AwsProvider:
                 {
                     "external_id": name,
                     "name": name,
-                    "status": inst.get("state", {}).get("name", ""),
+                    "region": region,
+                    "status": (inst.get("state") or {}).get("name", ""),
                     "public_ipv4": ipv4,
                     "public_ipv6": ipv6,
                     "ipv6_enabled": bool(ipv6),

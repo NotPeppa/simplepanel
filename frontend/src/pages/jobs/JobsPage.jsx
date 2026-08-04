@@ -1,15 +1,27 @@
 import { useEffect, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { getAudits, getJobs } from '../../api'
 import StatusBadge from '../../components/StatusBadge'
+import Button from '../../components/ui/Button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card'
+import EmptyState from '../../components/ui/EmptyState'
+import PageHeader from '../../components/ui/PageHeader'
+import { Table, TBody, Td, Th, THead, Tr } from '../../components/ui/Table'
 
 export default function JobsPage() {
   const [jobs, setJobs] = useState([])
   const [audits, setAudits] = useState([])
+  const [loading, setLoading] = useState(false)
 
   const load = async () => {
-    const [j, a] = await Promise.all([getJobs(), getAudits()])
-    setJobs(j)
-    setAudits(a)
+    setLoading(true)
+    try {
+      const [j, a] = await Promise.all([getJobs(), getAudits()])
+      setJobs(j)
+      setAudits(a)
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -17,66 +29,109 @@ export default function JobsPage() {
   }, [])
 
   return (
-    <section className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-lg font-bold">任务中心</h2>
-        <button onClick={load} className="rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold transition-all hover:opacity-80">刷新</button>
-      </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="任务中心"
+        description="操作任务与审计日志。同步任务完成后可在此查看区域错误与结果统计。"
+        actions={
+          <Button onClick={load} variant="outline" size="sm" disabled={loading}>
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} aria-hidden />
+            刷新
+          </Button>
+        }
+      />
 
-      <div className="overflow-x-auto rounded-xl border border-zinc-800">
-        <table className="min-w-full text-sm">
-          <thead className="bg-zinc-900/80 text-zinc-300">
-            <tr>
-              <th className="px-3 py-2 text-left">ID</th>
-              <th className="px-3 py-2 text-left">厂商</th>
-              <th className="px-3 py-2 text-left">动作</th>
-              <th className="px-3 py-2 text-left">目标</th>
-              <th className="px-3 py-2 text-left">状态</th>
-              <th className="px-3 py-2 text-left">错误</th>
-            </tr>
-          </thead>
-          <tbody>
-            {jobs.map((j) => (
-              <tr key={j.id} className="border-t border-zinc-800 hover:bg-zinc-800/40">
-                <td className="px-3 py-2">{j.id}</td>
-                <td className="px-3 py-2">{j.provider}</td>
-                <td className="px-3 py-2">{j.action}</td>
-                <td className="px-3 py-2">{j.target_type}:{j.target_id}</td>
-                <td className="px-3 py-2"><StatusBadge status={j.status} /></td>
-                <td className="px-3 py-2 text-rose-300">{j.error_message || '-'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div>
-        <h3 className="mb-2 text-base font-semibold">审计日志</h3>
-        <div className="overflow-x-auto rounded-xl border border-zinc-800">
-          <table className="min-w-full text-sm">
-            <thead className="bg-zinc-900/80 text-zinc-300">
-              <tr>
-                <th className="px-3 py-2 text-left">时间</th>
-                <th className="px-3 py-2 text-left">操作者</th>
-                <th className="px-3 py-2 text-left">动作</th>
-                <th className="px-3 py-2 text-left">结果</th>
-                <th className="px-3 py-2 text-left">详情</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audits.map((a) => (
-                <tr key={a.id} className="border-t border-zinc-800 hover:bg-zinc-800/40">
-                  <td className="px-3 py-2">{String(a.created_at).replace('T', ' ').slice(0, 19)}</td>
-                  <td className="px-3 py-2">{a.operator}</td>
-                  <td className="px-3 py-2">{a.action}</td>
-                  <td className="px-3 py-2">{a.success ? '成功' : '失败'}</td>
-                  <td className="px-3 py-2">{a.detail || '-'}</td>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>操作任务</CardTitle>
+            <CardDescription>create / action / sync 等异步与同步任务记录</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {jobs.length === 0 ? (
+            <EmptyState title="暂无任务" description="执行创建、同步或实例操作后会出现在这里。" />
+          ) : (
+            <Table>
+              <THead>
+                <tr>
+                  <Th>ID</Th>
+                  <Th>厂商</Th>
+                  <Th>动作</Th>
+                  <Th>目标</Th>
+                  <Th>状态</Th>
+                  <Th>错误</Th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+              </THead>
+              <TBody>
+                {jobs.map((j) => (
+                  <Tr key={j.id}>
+                    <Td className="font-mono text-xs text-zinc-400">#{j.id}</Td>
+                    <Td className="uppercase text-xs text-zinc-300">{j.provider}</Td>
+                    <Td>
+                      <span className="rounded-md border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[11px]">
+                        {j.action}
+                      </span>
+                    </Td>
+                    <Td className="font-mono text-xs text-zinc-400">
+                      {j.target_type}:{j.target_id}
+                    </Td>
+                    <Td>
+                      <StatusBadge status={j.status} />
+                    </Td>
+                    <Td className="max-w-[280px] truncate text-xs text-rose-300" title={j.error_message || ''}>
+                      {j.error_message || '-'}
+                    </Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>审计日志</CardTitle>
+            <CardDescription>关键操作与同步对账删除等可追溯记录</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {audits.length === 0 ? (
+            <EmptyState title="暂无审计记录" />
+          ) : (
+            <Table>
+              <THead>
+                <tr>
+                  <Th>时间</Th>
+                  <Th>操作者</Th>
+                  <Th>动作</Th>
+                  <Th>结果</Th>
+                  <Th>详情</Th>
+                </tr>
+              </THead>
+              <TBody>
+                {audits.map((a) => (
+                  <Tr key={a.id}>
+                    <Td className="font-mono text-xs text-zinc-400">
+                      {String(a.created_at).replace('T', ' ').slice(0, 19)}
+                    </Td>
+                    <Td className="text-xs">{a.operator}</Td>
+                    <Td className="text-xs">{a.action}</Td>
+                    <Td>
+                      <StatusBadge status={a.success ? 'success' : 'failed'} />
+                    </Td>
+                    <Td className="max-w-[360px] truncate text-xs text-zinc-400" title={a.detail || ''}>
+                      {a.detail || '-'}
+                    </Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
     </section>
   )
 }

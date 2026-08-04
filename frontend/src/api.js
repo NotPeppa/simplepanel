@@ -30,6 +30,11 @@ export async function createAccount(payload) {
   return data
 }
 
+export async function deleteAccount(accountId) {
+  const { data } = await api.delete(`/api/v1/accounts/${accountId}`)
+  return data
+}
+
 export async function getInstances(paramsOrProvider = '') {
   const params = typeof paramsOrProvider === 'string'
     ? { provider: paramsOrProvider || undefined }
@@ -74,6 +79,11 @@ export async function syncInstances(accountId) {
   return data.data
 }
 
+export async function getJob(jobId) {
+  const { data } = await api.get(`/api/v1/jobs/${jobId}`)
+  return data.data
+}
+
 export async function createInstance(payload) {
   const { data } = await api.post('/api/v1/instances/create', payload)
   return data
@@ -87,6 +97,11 @@ export async function actionInstance(payload) {
 export async function removeInstanceRecord(instanceId) {
   const { data } = await api.delete(`/api/v1/instances/${instanceId}`)
   return data
+}
+
+export async function refreshInstance(instanceId) {
+  const { data } = await api.post(`/api/v1/instances/${instanceId}/refresh`)
+  return data.data
 }
 
 export async function addSgRule(payload) {

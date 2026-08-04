@@ -1,7 +1,7 @@
 from datetime import datetime
 import json
 
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.entities import OperationJob, AuditLog
 
@@ -52,6 +52,23 @@ def update_job(
 
 def list_jobs(session: Session) -> list[OperationJob]:
     return list(session.exec(select(OperationJob).order_by(OperationJob.id.desc())).all())
+
+
+def get_job(session: Session, job_id: int) -> OperationJob | None:
+    return session.get(OperationJob, job_id)
+
+
+def find_active_sync_job(session: Session, account_id: int) -> OperationJob | None:
+    return session.exec(
+        select(OperationJob)
+        .where(
+            OperationJob.action == "sync",
+            OperationJob.target_type == "account",
+            OperationJob.target_id == str(account_id),
+            col(OperationJob.status).in_(["pending", "running"]),
+        )
+        .order_by(col(OperationJob.id).desc())
+    ).first()
 
 
 def add_audit_log(

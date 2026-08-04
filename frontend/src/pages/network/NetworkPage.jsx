@@ -2,59 +2,22 @@ import {
   addLightsailRule,
   addSgRule,
   getAccounts,
-  getInstanceOptions,
+  getInstances,
   getLightsailFirewall,
   getSecurityGroup,
-  listAwsEc2Brief,
-  listAwsLightsailBrief,
   removeLightsailRule,
   removeSgRule,
 } from '../../api'
 import { useEffect, useMemo, useState } from 'react'
+import { Plus, Trash2 } from 'lucide-react'
 
-const AWS_REGION_LABELS = {
-  'us-east-1': '弗吉尼亚北部',
-  'us-east-2': '俄亥俄',
-  'us-west-1': '加利福利亚北部',
-  'us-west-2': '俄勒冈',
-  'ca-central-1': '加拿大中部',
-  'sa-east-1': '圣保罗',
-  'eu-west-1': '爱尔兰',
-  'eu-west-2': '伦敦',
-  'eu-west-3': '巴黎',
-  'eu-north-1': '斯德哥尔摩',
-  'eu-central-1': '法兰克福',
-  'eu-central-2': '苏黎世',
-  'eu-south-1': '米兰',
-  'eu-south-2': '西班牙',
-  'me-south-1': '巴林',
-  'me-central-1': '阿联酋',
-  'af-south-1': '开普敦',
-  'il-central-1': '特拉维夫',
-  'ap-south-1': '孟买',
-  'ap-south-2': '海得拉巴',
-  'ap-southeast-1': '新加坡',
-  'ap-southeast-2': '悉尼',
-  'ap-southeast-3': '雅加达',
-  'ap-southeast-4': '墨尔本',
-  'ap-southeast-5': '马来西亚',
-  'ap-southeast-6': '新西兰',
-  'ap-southeast-7': '泰国',
-  'ap-northeast-1': '东京',
-  'ap-northeast-2': '首尔',
-  'ap-northeast-3': '大阪',
-  'ap-east-1': '香港',
-  'ap-east-2': '台北',
-  'ca-west-1': '卡尔加里',
-  'mx-central-1': '墨西哥',
-}
-
-const formatRegionLabel = (id) => {
-  if (AWS_REGION_LABELS[id]) {
-    return `${AWS_REGION_LABELS[id]} - ${id}`
-  }
-  return id
-}
+import Button from '../../components/ui/Button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card'
+import EmptyState from '../../components/ui/EmptyState'
+import { Field, Input, Select } from '../../components/ui/Field'
+import PageHeader from '../../components/ui/PageHeader'
+import { Table, TBody, Td, Th, THead, Tr } from '../../components/ui/Table'
+import { formatRegionLabel } from '../../lib/regions'
 
 const RULE_TYPES = [
   { id: 'custom-tcp', label: '自定义 TCP', protocol: 'tcp', from_port: 22, to_port: 22 },
@@ -80,115 +43,154 @@ const emptyRuleForm = {
   cidr_ipv6: '',
 }
 
+const extractSecurityGroups = (instance) => {
+  const meta = instance?.metadata || {}
+  const raw = meta.SecurityGroups || meta.security_groups || []
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((item) => ({
+      id: item.GroupId || item.group_id || item.id || '',
+      name: item.GroupName || item.group_name || item.name || '',
+    }))
+    .filter((item) => item.id)
+}
+
 export default function NetworkPage() {
   const [accounts, setAccounts] = useState([])
-  const [regions, setRegions] = useState([])
-  const [instances, setInstances] = useState([])
-  const [securityGroups, setSecurityGroups] = useState([])
+  const [syncedInstances, setSyncedInstances] = useState([])
+  const [loadingSynced, setLoadingSynced] = useState(false)
   const [rules, setRules] = useState([])
-  const [loadingInstances, setLoadingInstances] = useState(false)
   const [loadingRules, setLoadingRules] = useState(false)
-  const [loadingRegions, setLoadingRegions] = useState(false)
   const [selectedAccountId, setSelectedAccountId] = useState('')
   const [selectedRegion, setSelectedRegion] = useState('')
   const [selectedInstanceId, setSelectedInstanceId] = useState('')
   const [selectedGroupId, setSelectedGroupId] = useState('')
   const [resourceType, setResourceType] = useState('ec2')
   const [ruleForm, setRuleForm] = useState(emptyRuleForm)
+  const [submitting, setSubmitting] = useState(false)
 
-  const selectedInstance = useMemo(() => {
-    return instances.find((item) => item.id === selectedInstanceId) || null
-  }, [instances, selectedInstanceId])
+  const awsAccounts = useMemo(
+    () => accounts.filter((item) => item.provider === 'aws'),
+    [accounts],
+  )
 
-  const selectedGroup = useMemo(() => {
-    return securityGroups.find((item) => item.id === selectedGroupId) || null
-  }, [securityGroups, selectedGroupId])
+  const accountInstances = useMemo(() => {
+    if (!selectedAccountId) return []
+    return syncedInstances.filter(
+      (item) =>
+        item.provider === 'aws' &&
+        String(item.account_id) === String(selectedAccountId) &&
+        item.status !== 'terminated',
+    )
+  }, [syncedInstances, selectedAccountId])
+
+  const availableResourceTypes = useMemo(() => {
+    const types = new Set(accountInstances.map((item) => item.resource_type).filter(Boolean))
+    const ordered = []
+    if (types.has('ec2')) ordered.push('ec2')
+    if (types.has('lightsail')) ordered.push('lightsail')
+    return ordered
+  }, [accountInstances])
 
   const isLightsail = resourceType === 'lightsail'
 
-  const loadAccounts = async () => {
-    const data = await getAccounts()
-    setAccounts(Array.isArray(data) ? data : [])
+  const typedInstances = useMemo(
+    () => accountInstances.filter((item) => item.resource_type === resourceType),
+    [accountInstances, resourceType],
+  )
+
+  const regions = useMemo(() => {
+    const map = new Map()
+    typedInstances.forEach((item) => {
+      if (item.region) map.set(item.region, item.region)
+    })
+    return Array.from(map.keys()).sort()
+  }, [typedInstances])
+
+  const instances = useMemo(
+    () => typedInstances.filter((item) => !selectedRegion || item.region === selectedRegion),
+    [typedInstances, selectedRegion],
+  )
+
+  const selectedInstance = useMemo(
+    () => instances.find((item) => String(item.id) === String(selectedInstanceId)) || null,
+    [instances, selectedInstanceId],
+  )
+
+  const securityGroups = useMemo(() => {
+    if (!selectedInstance) return []
+    if (isLightsail) {
+      const name = selectedInstance.name || selectedInstance.external_id
+      return name ? [{ id: name, name }] : []
+    }
+    return extractSecurityGroups(selectedInstance)
+  }, [selectedInstance, isLightsail])
+
+  const selectedGroup = useMemo(
+    () => securityGroups.find((item) => item.id === selectedGroupId) || null,
+    [securityGroups, selectedGroupId],
+  )
+
+  const loadSynced = async () => {
+    setLoadingSynced(true)
+    try {
+      const [acc, inst] = await Promise.all([getAccounts(), getInstances({ provider: 'aws' })])
+      setAccounts(Array.isArray(acc) ? acc : [])
+      setSyncedInstances(Array.isArray(inst) ? inst : [])
+    } finally {
+      setLoadingSynced(false)
+    }
   }
 
   useEffect(() => {
-    loadAccounts()
+    loadSynced()
   }, [])
 
   useEffect(() => {
     if (!selectedAccountId) {
-      setRegions([])
+      setResourceType('ec2')
       setSelectedRegion('')
-      setInstances([])
       setSelectedInstanceId('')
-      return
-    }
-    setLoadingRegions(true)
-    getInstanceOptions({ account_id: Number(selectedAccountId), provider: 'aws' })
-      .then((data) => {
-        const list = Array.isArray(data.regions) ? data.regions : []
-        const normalized = list
-          .map((region) => (typeof region === 'string' ? { id: region, name: region } : { id: region.id || region.value || '', name: region.name || region.label || region.id || region.value || '' }))
-          .filter((item) => item.id)
-        setRegions(normalized)
-        if (!selectedRegion && normalized.length) {
-          setSelectedRegion(normalized[0].id)
-        }
-      })
-      .finally(() => setLoadingRegions(false))
-  }, [selectedAccountId, resourceType])
-
-  useEffect(() => {
-    if (!selectedAccountId || !selectedRegion) {
-      setInstances([])
-      setSelectedInstanceId('')
-      return
-    }
-    setLoadingInstances(true)
-    const loader = isLightsail ? listAwsLightsailBrief : listAwsEc2Brief
-    loader({ account_id: Number(selectedAccountId), region: selectedRegion })
-      .then((data) => {
-        const list = Array.isArray(data) ? data : []
-        setInstances(list)
-        if (list.length && !list.find((item) => item.id === selectedInstanceId)) {
-          setSelectedInstanceId(list[0].id)
-        }
-      })
-      .finally(() => setLoadingInstances(false))
-  }, [selectedAccountId, selectedRegion, isLightsail])
-
-  useEffect(() => {
-    if (!selectedInstance) {
-      setSecurityGroups([])
       setSelectedGroupId('')
-      setRules([])
       return
     }
-    if (isLightsail) {
-      const normalized = [
-        {
-          id: selectedInstance.name || selectedInstance.id,
-          name: selectedInstance.name || selectedInstance.id,
-        },
-      ].filter((item) => item.id)
-      setSecurityGroups(normalized)
-      if (normalized.length && !normalized.find((item) => item.id === selectedGroupId)) {
-        setSelectedGroupId(normalized[0].id)
-      }
+    if (availableResourceTypes.length && !availableResourceTypes.includes(resourceType)) {
+      setResourceType(availableResourceTypes[0])
+    }
+  }, [selectedAccountId, availableResourceTypes, resourceType])
+
+  useEffect(() => {
+    if (!selectedRegion && regions.length) {
+      setSelectedRegion(regions[0])
       return
     }
-    const groups = Array.isArray(selectedInstance.security_groups) ? selectedInstance.security_groups : []
-    const normalized = groups
-      .map((item) => ({
-        id: item.id || item.GroupId || '',
-        name: item.name || item.GroupName || item.id || item.GroupId || '',
-      }))
-      .filter((item) => item.id)
-    setSecurityGroups(normalized)
-    if (normalized.length && !normalized.find((item) => item.id === selectedGroupId)) {
-      setSelectedGroupId(normalized[0].id)
+    if (selectedRegion && regions.length && !regions.includes(selectedRegion)) {
+      setSelectedRegion(regions[0] || '')
     }
-  }, [selectedInstance, isLightsail, selectedGroupId])
+    if (!regions.length) {
+      setSelectedRegion('')
+    }
+  }, [regions, selectedRegion])
+
+  useEffect(() => {
+    if (!instances.length) {
+      setSelectedInstanceId('')
+      return
+    }
+    if (!instances.find((item) => String(item.id) === String(selectedInstanceId))) {
+      setSelectedInstanceId(String(instances[0].id))
+    }
+  }, [instances, selectedInstanceId])
+
+  useEffect(() => {
+    if (!securityGroups.length) {
+      setSelectedGroupId('')
+      return
+    }
+    if (!securityGroups.find((item) => item.id === selectedGroupId)) {
+      setSelectedGroupId(securityGroups[0].id)
+    }
+  }, [securityGroups, selectedGroupId])
 
   const loadSecurityGroup = async (groupId) => {
     if (!selectedAccountId || !selectedRegion || !groupId) {
@@ -203,8 +205,7 @@ export default function NetworkPage() {
           region: selectedRegion,
           instance_name: groupId,
         })
-        const list = Array.isArray(detail.ingress) ? detail.ingress : []
-        setRules(list)
+        setRules(Array.isArray(detail.ingress) ? detail.ingress : [])
         return
       }
       const detail = await getSecurityGroup({
@@ -212,8 +213,7 @@ export default function NetworkPage() {
         region: selectedRegion,
         group_id: groupId,
       })
-      const list = Array.isArray(detail.ingress) ? detail.ingress : []
-      setRules(list)
+      setRules(Array.isArray(detail.ingress) ? detail.ingress : [])
     } finally {
       setLoadingRules(false)
     }
@@ -225,9 +225,9 @@ export default function NetworkPage() {
       return
     }
     loadSecurityGroup(selectedGroupId)
-  }, [selectedGroupId])
+  }, [selectedGroupId, selectedAccountId, selectedRegion, isLightsail])
 
-  const handleRuleSubmit = async (mode) => {
+  const handleRuleSubmit = async () => {
     if (!selectedAccountId || !selectedRegion || !selectedGroupId) {
       alert('请先选择账号、区域与安全组')
       return
@@ -237,44 +237,36 @@ export default function NetworkPage() {
       return
     }
     const protocol = ruleForm.protocol || 'tcp'
-    if (isLightsail) {
-      const payload = {
-        account_id: Number(selectedAccountId),
-        region: selectedRegion,
-        group_id: selectedGroupId,
-        protocol,
-        from_port: protocol === '-1' ? undefined : Number(ruleForm.from_port),
-        to_port: protocol === '-1' ? undefined : Number(ruleForm.to_port),
-        cidr: ruleForm.cidr || undefined,
-      }
-      if (mode === 'add') {
-        await addLightsailRule(payload)
+    setSubmitting(true)
+    try {
+      if (isLightsail) {
+        await addLightsailRule({
+          account_id: Number(selectedAccountId),
+          region: selectedRegion,
+          group_id: selectedGroupId,
+          protocol,
+          from_port: protocol === '-1' ? undefined : Number(ruleForm.from_port),
+          to_port: protocol === '-1' ? undefined : Number(ruleForm.to_port),
+          cidr: ruleForm.cidr || undefined,
+        })
         alert('Lightsail 防火墙规则已新增')
       } else {
-        await removeLightsailRule(payload)
-        alert('Lightsail 防火墙规则已删除')
+        await addSgRule({
+          account_id: Number(selectedAccountId),
+          region: selectedRegion,
+          group_id: selectedGroupId,
+          protocol,
+          from_port: protocol === '-1' ? undefined : Number(ruleForm.from_port),
+          to_port: protocol === '-1' ? undefined : Number(ruleForm.to_port),
+          cidr: ruleForm.cidr || undefined,
+          cidr_ipv6: ruleForm.cidr_ipv6 || undefined,
+        })
+        alert('安全组规则已新增')
       }
       await loadSecurityGroup(selectedGroupId)
-      return
+    } finally {
+      setSubmitting(false)
     }
-    const payload = {
-      account_id: Number(selectedAccountId),
-      region: selectedRegion,
-      group_id: selectedGroupId,
-      protocol,
-      from_port: protocol === '-1' ? undefined : Number(ruleForm.from_port),
-      to_port: protocol === '-1' ? undefined : Number(ruleForm.to_port),
-      cidr: ruleForm.cidr || undefined,
-      cidr_ipv6: ruleForm.cidr_ipv6 || undefined,
-    }
-    if (mode === 'add') {
-      await addSgRule(payload)
-      alert('安全组规则已新增')
-    } else {
-      await removeSgRule(payload)
-      alert('安全组规则已删除')
-    }
-    await loadSecurityGroup(selectedGroupId)
   }
 
   const ruleRows = useMemo(() => {
@@ -286,14 +278,7 @@ export default function NetworkPage() {
       const toPort = rule?.to_port ?? null
       const portRange = fromPort == null && toPort == null ? '全部' : `${fromPort ?? '-'} - ${toPort ?? '-'}`
       const typeLabel = protocolLabel === '全部' && portRange === '全部' ? '所有流量' : '自定义'
-      const base = {
-        protocolLabel,
-        rawProtocol,
-        portRange,
-        fromPort,
-        toPort,
-        typeLabel,
-      }
+      const base = { protocolLabel, rawProtocol, portRange, fromPort, toPort, typeLabel }
 
       ;(rule?.ipv4 || []).forEach((item, idx) => {
         const cidr = typeof item === 'string' ? item : item?.cidr || ''
@@ -338,7 +323,7 @@ export default function NetworkPage() {
       }
     })
     return rows
-  }, [rules])
+  }, [rules, isLightsail])
 
   const handleRowDelete = async (row) => {
     if (!row?.deletePayload) return
@@ -348,7 +333,7 @@ export default function NetworkPage() {
     }
     const protocol = row.rawProtocol || 'tcp'
     if (isLightsail) {
-      const payload = {
+      await removeLightsailRule({
         account_id: Number(selectedAccountId),
         region: selectedRegion,
         group_id: selectedGroupId,
@@ -356,249 +341,315 @@ export default function NetworkPage() {
         from_port: protocol === '-1' ? undefined : row.fromPort ?? 0,
         to_port: protocol === '-1' ? undefined : row.toPort ?? 0,
         cidr: row.deletePayload.cidr || undefined,
-      }
-      await removeLightsailRule(payload)
+      })
       alert('Lightsail 防火墙规则已删除')
-      await loadSecurityGroup(selectedGroupId)
-      return
+    } else {
+      await removeSgRule({
+        account_id: Number(selectedAccountId),
+        region: selectedRegion,
+        group_id: selectedGroupId,
+        protocol,
+        from_port: protocol === '-1' ? undefined : row.fromPort ?? 0,
+        to_port: protocol === '-1' ? undefined : row.toPort ?? 0,
+        cidr: row.deletePayload.cidr || undefined,
+        cidr_ipv6: row.deletePayload.cidr_ipv6 || undefined,
+        source_group_id: row.deletePayload.source_group_id || undefined,
+      })
+      alert('安全组规则已删除')
     }
-    const payload = {
-      account_id: Number(selectedAccountId),
-      region: selectedRegion,
-      group_id: selectedGroupId,
-      protocol,
-      from_port: protocol === '-1' ? undefined : row.fromPort ?? 0,
-      to_port: protocol === '-1' ? undefined : row.toPort ?? 0,
-      cidr: row.deletePayload.cidr || undefined,
-      cidr_ipv6: row.deletePayload.cidr_ipv6 || undefined,
-      source_group_id: row.deletePayload.source_group_id || undefined,
-    }
-    await removeSgRule(payload)
-    alert('安全组规则已删除')
     await loadSecurityGroup(selectedGroupId)
   }
 
+  const emptyHint = !selectedAccountId
+    ? '请选择 AWS 账号'
+    : loadingSynced
+      ? '加载已同步资源...'
+      : accountInstances.length === 0
+        ? '该账号暂无已同步的 AWS 实例，请先到「资源管理」同步'
+        : typedInstances.length === 0
+          ? `该账号暂无已同步的 ${resourceType.toUpperCase()} 资源`
+          : regions.length === 0
+            ? '暂无可用区域'
+            : instances.length === 0
+              ? '该区域暂无已同步实例'
+              : securityGroups.length === 0
+                ? isLightsail
+                  ? '无法解析 Lightsail 实例'
+                  : '该实例 metadata 中无安全组（可重新同步后重试）'
+                : ''
+
   return (
-    <section className="space-y-4">
-      <div>
-        <h2 className="text-lg font-bold">安全组</h2>
-        <p className="text-sm text-zinc-400">按账号和区域筛选实例，支持 EC2 安全组与 Lightsail 防火墙入站规则。</p>
-      </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="安全组"
+        description="筛选条件来自已同步的本地资源。规则增删仍实时调用 AWS。"
+        actions={
+          <Button size="sm" variant="outline" onClick={loadSynced} disabled={loadingSynced}>
+            {loadingSynced ? '刷新中...' : '刷新本地资源'}
+          </Button>
+        }
+      />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">AWS账号</span>
-          <select
-            value={selectedAccountId}
-            onChange={(e) => setSelectedAccountId(e.target.value)}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">请选择</option>
-            {accounts
-              .filter((item) => item.provider === 'aws')
-              .map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.name} (#{account.id})
-                </option>
-              ))}
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">资源类型</span>
-          <select
-            value={resourceType}
-            onChange={(e) => {
-              setResourceType(e.target.value)
-              setSelectedRegion('')
-              setSelectedInstanceId('')
-              setSelectedGroupId('')
-            }}
-            disabled={!selectedAccountId}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="ec2">EC2</option>
-            <option value="lightsail">Lightsail</option>
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">区域</span>
-          <select
-            value={selectedRegion}
-            onChange={(e) => setSelectedRegion(e.target.value)}
-            disabled={!selectedAccountId || loadingRegions}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">{loadingRegions ? '加载中...' : '请选择'}</option>
-            {regions.map((region) => (
-              <option key={region.id} value={region.id}>
-                {formatRegionLabel(region.id)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">{isLightsail ? 'Lightsail 实例' : 'EC2 实例'}</span>
-          <select
-            value={selectedInstanceId}
-            onChange={(e) => setSelectedInstanceId(e.target.value)}
-            disabled={!selectedRegion || loadingInstances}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">{loadingInstances ? '加载中...' : '请选择'}</option>
-            {instances.map((instance) => (
-              <option key={instance.id} value={instance.id}>
-                {instance.name || instance.id}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">{isLightsail ? '实例' : '安全组'}</span>
-          <select
-            value={selectedGroupId}
-            onChange={(e) => setSelectedGroupId(e.target.value)}
-            disabled={!securityGroups.length}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="">请选择</option>
-            {securityGroups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.name} ({group.id})
-              </option>
-            ))}
-          </select>
-        </label>
-
-        {selectedGroup && (
-          <div className="text-sm text-zinc-300">
-            <span className="mb-1 block">当前{isLightsail ? '实例' : '安全组'}</span>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2">
-              <div className="font-semibold">{selectedGroup.name}</div>
-              <div className="text-xs text-zinc-400">{selectedGroup.id}</div>
-            </div>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>筛选条件</CardTitle>
+            <CardDescription>账号 / 类型 / 区域 / 实例均从已同步数据填充，无需实时拉云端列表。</CardDescription>
           </div>
-        )}
-      </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+            <Field label="AWS 账号" required>
+              <Select
+                value={selectedAccountId}
+                onChange={(e) => {
+                  setSelectedAccountId(e.target.value)
+                  setSelectedRegion('')
+                  setSelectedInstanceId('')
+                  setSelectedGroupId('')
+                }}
+              >
+                <option value="">请选择</option>
+                {awsAccounts.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.name} (#{account.id})
+                  </option>
+                ))}
+              </Select>
+            </Field>
 
-      <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-        <h3 className="mb-3 text-sm font-semibold text-zinc-200">入站规则</h3>
-        {loadingRules ? (
-          <div className="text-sm text-zinc-400">加载中...</div>
-        ) : ruleRows.length ? (
-          <div className="overflow-auto rounded-xl border border-zinc-800">
-            <table className="min-w-full text-left text-xs text-zinc-300">
-              <thead className="bg-zinc-900 text-[11px] uppercase text-zinc-500">
+            <Field label="资源类型">
+              <Select
+                value={resourceType}
+                disabled={!selectedAccountId || availableResourceTypes.length === 0}
+                onChange={(e) => {
+                  setResourceType(e.target.value)
+                  setSelectedRegion('')
+                  setSelectedInstanceId('')
+                  setSelectedGroupId('')
+                }}
+              >
+                {(availableResourceTypes.length ? availableResourceTypes : ['ec2', 'lightsail']).map((type) => (
+                  <option key={type} value={type}>
+                    {type === 'ec2' ? 'EC2' : 'Lightsail'}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label="区域">
+              <Select
+                value={selectedRegion}
+                onChange={(e) => {
+                  setSelectedRegion(e.target.value)
+                  setSelectedInstanceId('')
+                  setSelectedGroupId('')
+                }}
+                disabled={!selectedAccountId || regions.length === 0}
+              >
+                <option value="">{regions.length ? '请选择' : '无已同步区域'}</option>
+                {regions.map((region) => (
+                  <option key={region} value={region}>
+                    {formatRegionLabel(region, 'aws')}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            <Field label={isLightsail ? 'Lightsail 实例' : 'EC2 实例'}>
+              <Select
+                value={selectedInstanceId}
+                onChange={(e) => {
+                  setSelectedInstanceId(e.target.value)
+                  setSelectedGroupId('')
+                }}
+                disabled={!selectedRegion || instances.length === 0}
+              >
+                <option value="">{instances.length ? '请选择' : '无已同步实例'}</option>
+                {instances.map((instance) => (
+                  <option key={instance.id} value={instance.id}>
+                    {instance.name || instance.external_id}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label={isLightsail ? '实例防火墙' : '安全组'}>
+              <Select
+                value={selectedGroupId}
+                onChange={(e) => setSelectedGroupId(e.target.value)}
+                disabled={!securityGroups.length}
+              >
+                <option value="">{securityGroups.length ? '请选择' : '无可用安全组'}</option>
+                {securityGroups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name || group.id}
+                    {group.name && group.id !== group.name ? ` (${group.id})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+
+            {selectedGroup ? (
+              <div className="text-sm">
+                <span className="mb-1.5 block text-xs font-medium text-zinc-300">
+                  当前{isLightsail ? '实例' : '安全组'}
+                </span>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2.5">
+                  <div className="font-semibold text-zinc-100">{selectedGroup.name || selectedGroup.id}</div>
+                  <div className="mt-0.5 font-mono text-[11px] text-zinc-500">{selectedGroup.id}</div>
+                  {selectedInstance ? (
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      {selectedInstance.region} · {selectedInstance.external_id}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : emptyHint ? (
+              <div className="flex items-end">
+                <p className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/40 px-3 py-2.5 text-xs text-zinc-500">
+                  {emptyHint}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>入站规则</CardTitle>
+            <CardDescription>当前目标的入站访问控制列表（实时从 AWS 读取）。</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {loadingRules ? (
+            <div className="py-8 text-center text-sm text-zinc-500">加载中...</div>
+          ) : !selectedGroupId ? (
+            <EmptyState title="请先完成上方筛选" description={emptyHint || '选择账号与实例后查看规则。'} />
+          ) : ruleRows.length === 0 ? (
+            <EmptyState title="暂无入站规则" description="可在下方新增规则。" />
+          ) : (
+            <Table>
+              <THead>
                 <tr>
-                  <th className="px-3 py-2">Name</th>
-                  <th className="px-3 py-2">安全组规则 ID</th>
-                  <th className="px-3 py-2">IP 版本</th>
-                  <th className="px-3 py-2">类型</th>
-                  <th className="px-3 py-2">协议</th>
-                  <th className="px-3 py-2">端口范围</th>
-                  <th className="px-3 py-2">源</th>
-                  <th className="px-3 py-2">描述</th>
-                  <th className="px-3 py-2">操作</th>
+                  <Th>IP 版本</Th>
+                  <Th>类型</Th>
+                  <Th>协议</Th>
+                  <Th>端口范围</Th>
+                  <Th>源</Th>
+                  <Th>描述</Th>
+                  <Th>操作</Th>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800">
+              </THead>
+              <TBody>
                 {ruleRows.map((row) => (
-                  <tr key={row.id} className="bg-zinc-950/60">
-                    <td className="px-3 py-2 text-zinc-500">-</td>
-                    <td className="px-3 py-2 text-zinc-500">-</td>
-                    <td className="px-3 py-2">{row.ipVersion}</td>
-                    <td className="px-3 py-2">{row.typeLabel}</td>
-                    <td className="px-3 py-2">{row.protocolLabel}</td>
-                    <td className="px-3 py-2">{row.portRange}</td>
-                    <td className="px-3 py-2 text-emerald-300/90">{row.source}</td>
-                    <td className="px-3 py-2 text-zinc-500">{row.description || '-'}</td>
-                    <td className="px-3 py-2">
+                  <Tr key={row.id}>
+                    <Td className="text-xs">{row.ipVersion}</Td>
+                    <Td className="text-xs">{row.typeLabel}</Td>
+                    <Td className="font-mono text-xs">{row.protocolLabel}</Td>
+                    <Td className="font-mono text-xs">{row.portRange}</Td>
+                    <Td className="font-mono text-xs text-emerald-300/90">{row.source}</Td>
+                    <Td className="max-w-[160px] truncate text-xs text-zinc-500">{row.description || '-'}</Td>
+                    <Td>
                       {row.deletePayload ? (
-                        <button
-                          onClick={() => handleRowDelete(row)}
-                          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-200 transition-all hover:opacity-80"
-                        >
+                        <Button size="sm" variant="danger" onClick={() => handleRowDelete(row)}>
+                          <Trash2 size={12} aria-hidden />
                           删除
-                        </button>
+                        </Button>
                       ) : (
                         <span className="text-zinc-600">-</span>
                       )}
-                    </td>
-                  </tr>
+                    </Td>
+                  </Tr>
                 ))}
-              </tbody>
-            </table>
+              </TBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>新增规则</CardTitle>
+            <CardDescription>IPv4 / IPv6 至少填写一个 CIDR。</CardDescription>
           </div>
-        ) : (
-          <div className="text-sm text-zinc-400">暂无入站规则</div>
-        )}
-      </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <Field label="类型">
+              <Select
+                value={ruleForm.type}
+                onChange={(e) => {
+                  const selected = RULE_TYPES.find((item) => item.id === e.target.value) || defaultRuleType
+                  setRuleForm((prev) => ({
+                    ...prev,
+                    type: selected.id,
+                    protocol: selected.protocol,
+                    from_port: selected.from_port ?? '',
+                    to_port: selected.to_port ?? '',
+                  }))
+                }}
+              >
+                {RULE_TYPES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
 
-      <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-        <h3 className="mb-3 text-sm font-semibold text-zinc-200">新增规则</h3>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">类型</span>
-            <select
-              value={ruleForm.type}
-              onChange={(e) => {
-                const selected = RULE_TYPES.find((item) => item.id === e.target.value) || defaultRuleType
-                setRuleForm((prev) => ({
-                  ...prev,
-                  type: selected.id,
-                  protocol: selected.protocol,
-                  from_port: selected.from_port ?? '',
-                  to_port: selected.to_port ?? '',
-                }))
-              }}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              {RULE_TYPES.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {[['protocol', '协议'], ['from_port', '起始端口'], ['to_port', '结束端口']].map(([key, label]) => (
-            <label key={key} className="text-sm">
-              <span className="mb-1 block text-zinc-300">{label}</span>
-              <input
-                value={ruleForm[key]}
-                onChange={(e) => setRuleForm({ ...ruleForm, [key]: e.target.value })}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
+            <Field label="协议">
+              <Input
+                value={ruleForm.protocol}
+                onChange={(e) => setRuleForm({ ...ruleForm, protocol: e.target.value })}
               />
-            </label>
-          ))}
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">IPv4 CIDR</span>
-            <input
-              value={ruleForm.cidr}
-              onChange={(e) => setRuleForm({ ...ruleForm, cidr: e.target.value })}
-              placeholder="0.0.0.0/0"
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            />
-          </label>
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">IPv6 CIDR</span>
-            <input
-              value={ruleForm.cidr_ipv6}
-              onChange={(e) => setRuleForm({ ...ruleForm, cidr_ipv6: e.target.value })}
-              placeholder="::/0"
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            />
-          </label>
-        </div>
+            </Field>
+            <Field label="起始端口">
+              <Input
+                value={ruleForm.from_port}
+                onChange={(e) => setRuleForm({ ...ruleForm, from_port: e.target.value })}
+              />
+            </Field>
+            <Field label="结束端口">
+              <Input
+                value={ruleForm.to_port}
+                onChange={(e) => setRuleForm({ ...ruleForm, to_port: e.target.value })}
+              />
+            </Field>
+            <Field label="IPv4 CIDR">
+              <Input
+                value={ruleForm.cidr}
+                onChange={(e) => setRuleForm({ ...ruleForm, cidr: e.target.value })}
+                placeholder="0.0.0.0/0"
+              />
+            </Field>
+            <Field label="IPv6 CIDR">
+              <Input
+                value={ruleForm.cidr_ipv6}
+                onChange={(e) => setRuleForm({ ...ruleForm, cidr_ipv6: e.target.value })}
+                placeholder="::/0"
+              />
+            </Field>
+          </div>
 
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button onClick={() => handleRuleSubmit('add')} className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-semibold transition-all hover:scale-[1.02]">新增规则</button>
-        </div>
-      </div>
+          <div className="mt-4">
+            <Button
+              onClick={handleRuleSubmit}
+              variant="success"
+              loading={submitting}
+              disabled={submitting || !selectedGroupId}
+            >
+              <Plus size={14} aria-hidden />
+              新增规则
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
     </section>
   )
 }

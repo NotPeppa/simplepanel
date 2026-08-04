@@ -1,76 +1,72 @@
-import { actionInstance, getAccounts, getInstances, removeInstanceRecord, syncInstances } from '../../api'
+import { actionInstance, getAccounts, getInstances, getJob, refreshInstance, removeInstanceRecord, syncInstances } from '../../api'
 import { useEffect, useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
 
 import StatusBadge from '../../components/StatusBadge'
+import Button from '../../components/ui/Button'
+import { Card, CardContent, CardHeader } from '../../components/ui/Card'
+import EmptyState from '../../components/ui/EmptyState'
+import { Select } from '../../components/ui/Field'
+import PageHeader from '../../components/ui/PageHeader'
+import { Table, TBody, Td, Th, THead, Tr } from '../../components/ui/Table'
+import { formatRegionLabel, formatRelativeTime } from '../../lib/regions'
 
-const AWS_REGION_LABELS = {
-  'us-east-1': '弗吉尼亚',
-  'us-east-2': '俄亥俄',
-  'us-west-1': '加州北部',
-  'us-west-2': '俄勒冈',
-  'ap-northeast-1': '东京',
-  'ap-northeast-2': '首尔',
-  'ap-northeast-3': '大阪',
-  'ap-southeast-1': '新加坡',
-  'ap-southeast-2': '悉尼',
-  'ap-southeast-3': '雅加达',
-  'ap-southeast-4': '墨尔本',
-  'ap-southeast-5': '马来西亚',
-  'ap-south-1': '孟买',
-  'ap-south-2': '海得拉巴',
-  'ca-central-1': '加拿大中部',
-  'eu-central-1': '法兰克福',
-  'eu-central-2': '苏黎世',
-  'eu-west-1': '爱尔兰',
-  'eu-west-2': '伦敦',
-  'eu-west-3': '巴黎',
-  'eu-north-1': '斯德哥尔摩',
-  'eu-south-1': '米兰',
-  'eu-south-2': '西班牙',
-  'sa-east-1': '圣保罗',
-  'me-south-1': '巴林',
-  'me-central-1': '阿联酋',
-  'af-south-1': '开普敦',
-  'il-central-1': '特拉维夫',
-}
+const TERMINAL_JOB_STATUSES = new Set(['success', 'failed'])
+const SYNC_POLL_INTERVAL_MS = 2000
+const SYNC_POLL_TIMEOUT_MS = 5 * 60 * 1000
 
-const DO_REGION_LABELS = {
-  nyc1: '纽约',
-  nyc3: '纽约',
-  sfo2: '旧金山',
-  sfo3: '旧金山',
-  ams3: '阿姆斯特丹',
-  sgp1: '新加坡',
-  lon1: '伦敦',
-  fra1: '法兰克福',
-  tor1: '多伦多',
-  blr1: '班加罗尔',
-}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const formatRegionLabel = (region, provider) => {
-  if (provider === 'aws') {
-    const label = AWS_REGION_LABELS[region]
-    if (label) {
-      return `${label}\n${region}`
+const pollSyncJobs = async (jobs, onProgress) => {
+  const pending = new Map(jobs.map((job) => [job.job_id, job]))
+  const finished = []
+  const startedAt = Date.now()
+
+  while (pending.size > 0) {
+    if (Date.now() - startedAt > SYNC_POLL_TIMEOUT_MS) {
+      Array.from(pending.values()).forEach((job) => {
+        finished.push({ ...job, status: 'timeout', result: {}, error_message: 'poll timeout' })
+      })
+      break
     }
+
+    await Promise.all(
+      Array.from(pending.keys()).map(async (jobId) => {
+        try {
+          const detail = await getJob(jobId)
+          if (TERMINAL_JOB_STATUSES.has(detail.status)) {
+            finished.push({
+              account_id: pending.get(jobId)?.account_id,
+              job_id: jobId,
+              status: detail.status,
+              result: detail.result || {},
+              error_message: detail.error_message || '',
+            })
+            pending.delete(jobId)
+          }
+        } catch {
+          // keep polling
+        }
+      }),
+    )
+
+    onProgress?.({ total: jobs.length, done: finished.length, running: pending.size })
+    if (pending.size > 0) await sleep(SYNC_POLL_INTERVAL_MS)
   }
-  if (provider === 'do') {
-    const label = DO_REGION_LABELS[region]
-    if (label) {
-      return `${label}\n${region}`
-    }
-  }
-  return region
+
+  return finished
 }
 
 export default function InstancesPage() {
   const [accounts, setAccounts] = useState([])
   const [provider, setProvider] = useState('')
   const [syncing, setSyncing] = useState(false)
+  const [syncProgress, setSyncProgress] = useState(null)
   const [expandedAccountIds, setExpandedAccountIds] = useState([])
   const [accountItems, setAccountItems] = useState({})
   const [loadingAccounts, setLoadingAccounts] = useState({})
   const [removingIds, setRemovingIds] = useState([])
+  const [refreshingIds, setRefreshingIds] = useState([])
 
   const loadAccountItems = async (accountId) => {
     setLoadingAccounts((prev) => ({ ...prev, [accountId]: true }))
@@ -113,9 +109,36 @@ export default function InstancesPage() {
     }
   }
 
+  const refreshOne = async (instance) => {
+    setRefreshingIds((prev) => [...prev, instance.id])
+    try {
+      const result = await refreshInstance(instance.id)
+      if (result?.action === 'removed') {
+        setAccountItems((prev) => ({
+          ...prev,
+          [instance.account_id]: (prev[instance.account_id] || []).filter((item) => item.id !== instance.id),
+        }))
+        return
+      }
+      const next = result?.instance
+      if (next) {
+        setAccountItems((prev) => ({
+          ...prev,
+          [instance.account_id]: (prev[instance.account_id] || []).map((item) =>
+            item.id === instance.id ? { ...item, ...next } : item,
+          ),
+        }))
+      }
+    } catch (error) {
+      window.alert(error.response?.data?.detail || error.message || '刷新失败')
+    } finally {
+      setRefreshingIds((prev) => prev.filter((id) => id !== instance.id))
+    }
+  }
+
   const removeTerminatedRecord = async (instance) => {
     const confirmed = window.confirm(
-      `确认从 SimplePanel 移除 ${instance.name || instance.external_id}？\n\n此操作只删除面板中的历史记录，不会调用 AWS，也不会删除 EBS、EIP 或其他独立资源。`,
+      `确认从 SimplePanel 移除 ${instance.name || instance.external_id}？\n\n此操作只删除面板中的历史记录，不会调用 AWS。`,
     )
     if (!confirmed) return
 
@@ -135,19 +158,50 @@ export default function InstancesPage() {
 
   const doSync = async (accountId) => {
     setSyncing(true)
+    setSyncProgress(null)
     try {
-      await syncInstances(accountId)
-      if (accountId) {
-        if (expandedAccountIds.includes(accountId)) {
-          await loadAccountItems(accountId)
-        }
+      const data = await syncInstances(accountId)
+      const jobs = data?.jobs || []
+      if (!jobs.length) {
+        window.alert('未创建同步任务')
         return
       }
-      for (const id of expandedAccountIds) {
+
+      setSyncProgress({ total: jobs.length, done: 0, running: jobs.length })
+      const results = await pollSyncJobs(jobs, setSyncProgress)
+
+      const partial = results.filter((item) => item.status === 'success' && Array.isArray(item.result?.errors) && item.result.errors.length > 0)
+      const failed = results.filter((item) => item.status === 'failed')
+      const timedOut = results.filter((item) => item.status === 'timeout')
+
+      if (timedOut.length) {
+        window.alert('同步超时，请到任务中心查看进度')
+      } else if (failed.length) {
+        const lines = failed.map((item) => {
+          const name = accounts.find((a) => a.id === item.account_id)?.name || `账号 ${item.account_id}`
+          return `${name}: ${item.error_message || '同步失败'}`
+        })
+        window.alert(`部分账号同步失败:\n${lines.join('\n')}`)
+      } else if (partial.length) {
+        const lines = partial.map((item) => {
+          const name = accounts.find((a) => a.id === item.account_id)?.name || `账号 ${item.account_id}`
+          const regions = (item.result?.errors || []).map((e) => e.region).join(', ')
+          return `${name}: 部分区域失败 (${regions})`
+        })
+        window.alert(`账号部分区域同步失败:\n${lines.join('\n')}`)
+      }
+
+      const refreshIds = accountId
+        ? (expandedAccountIds.includes(accountId) ? [accountId] : [])
+        : expandedAccountIds
+      for (const id of refreshIds) {
         await loadAccountItems(id)
       }
+    } catch (error) {
+      window.alert(error.response?.data?.detail || error.message || '同步失败')
     } finally {
       setSyncing(false)
+      setSyncProgress(null)
     }
   }
 
@@ -162,130 +216,175 @@ export default function InstancesPage() {
     }
   }
 
-  return (
-    <section className="space-y-4">
-      <div className="flex flex-col items-start justify-between gap-3 md:flex-row md:items-center">
-        <h2 className="text-lg font-bold text-zinc-100">资源管理</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => doSync()}
-            disabled={syncing}
-            className="rounded-xl border border-violet-500/40 bg-violet-600/20 px-3 py-2 text-sm font-semibold transition-all hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {syncing ? '同步中...' : '同步全部账号'}
-          </button>
-          <select
-            value={provider}
-            onChange={(e) => setProvider(e.target.value)}
-            className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none transition-all hover:opacity-80"
-          >
-            <option value="">全部厂商</option>
-            <option value="aws">AWS</option>
-            <option value="do">DigitalOcean</option>
-          </select>
-        </div>
-      </div>
+  const syncButtonLabel = () => {
+    if (!syncing) return '同步全部账号'
+    if (syncProgress?.total > 1) return `同步中... (${syncProgress.done}/${syncProgress.total})`
+    return '同步中...'
+  }
 
-      <div className="space-y-4">
-        {groupedItems.map(({ account, items: accountItems, loading, expanded }) => (
-          <div key={account.id} className="rounded-xl border border-zinc-800 bg-zinc-950/40 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
+  return (
+    <section className="space-y-5">
+      <PageHeader
+        title="资源管理"
+        description="按账号查看云实例。列表为本地缓存，通过同步任务刷新状态与对账清理。"
+        actions={
+          <>
+            <Select
+              value={provider}
+              onChange={(e) => setProvider(e.target.value)}
+              aria-label="按厂商筛选"
+              className="w-auto min-w-[140px]"
+            >
+              <option value="">全部厂商</option>
+              <option value="aws">AWS</option>
+              <option value="do">DigitalOcean</option>
+            </Select>
+            <Button onClick={() => doSync()} disabled={syncing} variant="primary" size="sm">
+              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} aria-hidden />
+              {syncButtonLabel()}
+            </Button>
+          </>
+        }
+      />
+
+      <div className="space-y-3">
+        {groupedItems.map(({ account, items, loading, expanded }) => (
+          <Card key={account.id}>
+            <CardHeader className="items-center">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() => toggleAccount(account.id)}
-                  className="rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-200 transition-all hover:border-zinc-500"
+                  aria-expanded={expanded}
+                  className="min-h-9 px-2"
                 >
-                  {expanded ? '收起' : '展开'}
-                </button>
-                <div className="text-sm font-semibold text-zinc-100">
-                  {account.name} <span className="text-zinc-500">({account.provider.toUpperCase()})</span>
+                  {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  <span className="sr-only">{expanded ? '收起' : '展开'}</span>
+                </Button>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-zinc-100">{account.name}</div>
+                  <div className="text-[11px] uppercase tracking-wide text-zinc-500">{account.provider}</div>
                 </div>
+                {expanded && !loading ? (
+                  <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-400">
+                    {items.length} 台
+                  </span>
+                ) : null}
               </div>
-              <button
-                onClick={() => doSync(account.id)}
-                disabled={syncing}
-                className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-xs transition-all hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                同步账号资源
-              </button>
-            </div>
+              <Button onClick={() => doSync(account.id)} disabled={syncing} variant="info" size="sm">
+                {syncing ? '同步中...' : '同步账号'}
+              </Button>
+            </CardHeader>
+
             {expanded && (
-              <div className="overflow-x-auto">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-zinc-900/80 text-zinc-300">
-                    <tr>
-                      <th className="px-3 py-2 text-left">名称</th>
-                      <th className="px-3 py-2 text-left">类型</th>
-                      <th className="px-3 py-2 text-left">区域</th>
-                      <th className="px-3 py-2 text-left">状态</th>
-                      <th className="px-3 py-2 text-left">IP</th>
-                      <th className="px-3 py-2 text-left">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {accountItems.map((x) => (
-                      <tr key={x.id} className="border-t border-zinc-800 hover:bg-zinc-800/40">
-                        <td className="px-3 py-2">
-                          <span
-                            className="block max-w-[220px] truncate"
-                            title={x.name}
-                          >
-                            {x.name}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2">{x.resource_type}</td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-col text-xs text-zinc-200 whitespace-pre-line">
-                            {formatRegionLabel(x.region, x.provider)}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2"><StatusBadge status={x.status} /></td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-col text-xs text-zinc-200">
-                            <span>{x.public_ipv4 || '-'}</span>
-                            <span className="text-zinc-500">{x.public_ipv6 || '-'}</span>
-                          </div>
-                        </td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-wrap gap-2">
-                            {x.status !== 'terminated' && (
-                              <>
-                                <button onClick={() => doAction(x.id, 'start', account.id)} className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-xs transition-all hover:scale-[1.02]">启动</button>
-                                <button onClick={() => doAction(x.id, 'stop', account.id)} className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-xs transition-all hover:scale-[1.02]">停止</button>
-                                <button onClick={() => doAction(x.id, 'terminate', account.id)} className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-xs transition-all hover:scale-[1.02]">终止</button>
-                              </>
-                            )}
-                            {x.status === 'terminated' && x.provider === 'aws' && x.resource_type === 'ec2' && (
-                              <button
-                                type="button"
-                                onClick={() => removeTerminatedRecord(x)}
-                                disabled={removingIds.includes(x.id)}
-                                className="min-h-9 rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1 text-xs font-semibold text-rose-200 transition-all hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-rose-400/70 disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                {removingIds.includes(x.id) ? '移除中...' : '移除记录'}
-                              </button>
-                            )}
-                            {x.status !== 'terminated' && x.provider === 'do' && !x.ipv6_enabled && (
-                              <button onClick={() => doAction(x.id, 'enable_ipv6', account.id)} className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-xs transition-all hover:scale-[1.02]">开启IPv6</button>
-                            )}
-                          </div>
-                        </td>
+              <CardContent className="pt-0">
+                {loading ? (
+                  <div className="py-8 text-center text-sm text-zinc-500">加载中...</div>
+                ) : items.length === 0 ? (
+                  <EmptyState title="暂无资源" description="可点击「同步账号」从云端拉取实例。" />
+                ) : (
+                  <Table>
+                    <THead>
+                      <tr>
+                        <Th>名称</Th>
+                        <Th>类型</Th>
+                        <Th>区域</Th>
+                        <Th>状态</Th>
+                        <Th>IP</Th>
+                        <Th>同步</Th>
+                        <Th>操作</Th>
                       </tr>
-                    ))}
-                    {!loading && accountItems.length === 0 && (
-                      <tr><td colSpan={7} className="px-3 py-6 text-center text-zinc-500">暂无资源</td></tr>
-                    )}
-                    {loading && (
-                      <tr><td colSpan={7} className="px-3 py-6 text-center text-zinc-500">加载中...</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    </THead>
+                    <TBody>
+                      {items.map((x) => (
+                        <Tr key={x.id}>
+                          <Td>
+                            <span className="block max-w-[200px] truncate font-medium" title={x.name}>
+                              {x.name}
+                            </span>
+                            <span className="mt-0.5 block max-w-[200px] truncate font-mono text-[10px] text-zinc-500" title={x.external_id}>
+                              {x.external_id}
+                            </span>
+                          </Td>
+                          <Td>
+                            <span className="rounded-md border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-300">
+                              {x.resource_type}
+                            </span>
+                          </Td>
+                          <Td>
+                            <div className="whitespace-pre-line text-xs text-zinc-300">
+                              {formatRegionLabel(x.region, x.provider, true)}
+                            </div>
+                          </Td>
+                          <Td>
+                            <StatusBadge status={x.status} />
+                          </Td>
+                          <Td>
+                            <div className="flex flex-col font-mono text-xs">
+                              <span>{x.public_ipv4 || '-'}</span>
+                              <span className="text-zinc-500">{x.public_ipv6 || '-'}</span>
+                            </div>
+                          </Td>
+                          <Td className="text-xs text-zinc-400" title={x.updated_at || ''}>
+                            {formatRelativeTime(x.updated_at)}
+                          </Td>
+                          <Td>
+                            <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={refreshingIds.includes(x.id)}
+                                loading={refreshingIds.includes(x.id)}
+                                onClick={() => refreshOne(x)}
+                                title="从云端刷新该实例"
+                              >
+                                <RefreshCw size={12} className={refreshingIds.includes(x.id) ? 'animate-spin' : ''} aria-hidden />
+                                刷新
+                              </Button>
+                              {x.status !== 'terminated' && (
+                                <>
+                                  <Button size="sm" variant="success" onClick={() => doAction(x.id, 'start', account.id)}>
+                                    启动
+                                  </Button>
+                                  <Button size="sm" variant="warning" onClick={() => doAction(x.id, 'stop', account.id)}>
+                                    停止
+                                  </Button>
+                                  <Button size="sm" variant="danger" onClick={() => doAction(x.id, 'terminate', account.id)}>
+                                    终止
+                                  </Button>
+                                </>
+                              )}
+                              {x.status === 'terminated' && x.provider === 'aws' && x.resource_type === 'ec2' && (
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  disabled={removingIds.includes(x.id)}
+                                  loading={removingIds.includes(x.id)}
+                                  onClick={() => removeTerminatedRecord(x)}
+                                >
+                                  移除记录
+                                </Button>
+                              )}
+                              {x.status !== 'terminated' && x.provider === 'do' && !x.ipv6_enabled && (
+                                <Button size="sm" variant="outline" onClick={() => doAction(x.id, 'enable_ipv6', account.id)}>
+                                  开启 IPv6
+                                </Button>
+                              )}
+                            </div>
+                          </Td>
+                        </Tr>
+                      ))}
+                    </TBody>
+                  </Table>
+                )}
+              </CardContent>
             )}
-          </div>
+          </Card>
         ))}
+
         {groupedItems.length === 0 && (
-          <div className="rounded-xl border border-zinc-800 px-3 py-6 text-center text-zinc-400">暂无账号</div>
+          <EmptyState title="暂无账号" description="请先到「账号管理」添加云厂商凭证。" />
         )}
       </div>
     </section>

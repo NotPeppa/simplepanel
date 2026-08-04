@@ -1,49 +1,13 @@
-import { createAccount, createAwsKeyPair, getAccounts, getInstanceOptions } from '../../api'
+import { createAccount, createAwsKeyPair, deleteAccount, getAccounts, getInstanceOptions } from '../../api'
 import { useEffect, useMemo, useState } from 'react'
+import { Download, KeyRound, Plus, Trash2 } from 'lucide-react'
 
-const AWS_REGION_LABELS = {
-  'us-east-1': '弗吉尼亚北部',
-  'us-east-2': '俄亥俄',
-  'us-west-1': '加利福利亚北部',
-  'us-west-2': '俄勒冈',
-  'ca-central-1': '加拿大中部',
-  'sa-east-1': '圣保罗',
-  'eu-west-1': '爱尔兰',
-  'eu-west-2': '伦敦',
-  'eu-west-3': '巴黎',
-  'eu-north-1': '斯德哥尔摩',
-  'eu-central-1': '法兰克福',
-  'eu-central-2': '苏黎世',
-  'eu-south-1': '米兰',
-  'eu-south-2': '西班牙',
-  'me-south-1': '巴林',
-  'me-central-1': '阿联酋',
-  'af-south-1': '开普敦',
-  'il-central-1': '特拉维夫',
-  'ap-south-1': '孟买',
-  'ap-south-2': '海得拉巴',
-  'ap-southeast-1': '新加坡',
-  'ap-southeast-2': '悉尼',
-  'ap-southeast-3': '雅加达',
-  'ap-southeast-4': '墨尔本',
-  'ap-southeast-5': '马来西亚',
-  'ap-southeast-6': '新西兰',
-  'ap-southeast-7': '泰国',
-  'ap-northeast-1': '东京',
-  'ap-northeast-2': '首尔',
-  'ap-northeast-3': '大阪',
-  'ap-east-1': '香港',
-  'ap-east-2': '台北',
-  'ca-west-1': '卡尔加里',
-  'mx-central-1': '墨西哥',
-}
-
-const formatRegionLabel = (id) => {
-  if (AWS_REGION_LABELS[id]) {
-    return `${AWS_REGION_LABELS[id]} - ${id}`
-  }
-  return id
-}
+import Button from '../../components/ui/Button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card'
+import EmptyState from '../../components/ui/EmptyState'
+import { Field, Input, Select } from '../../components/ui/Field'
+import PageHeader from '../../components/ui/PageHeader'
+import { formatRegionLabel } from '../../lib/regions'
 
 const initialForm = {
   name: '',
@@ -65,6 +29,7 @@ export default function AccountsPage() {
   const [keypairSubmitting, setKeypairSubmitting] = useState(false)
   const [keypairResult, setKeypairResult] = useState(null)
   const [awsRegions, setAwsRegions] = useState([])
+  const [deletingIds, setDeletingIds] = useState([])
 
   const loadAccounts = async () => {
     const data = await getAccounts()
@@ -100,9 +65,7 @@ export default function AccountsPage() {
         secret_access_key: form.secret_access_key.trim(),
       }
     }
-    return {
-      token: form.token.trim(),
-    }
+    return { token: form.token.trim() }
   }, [form])
 
   const submit = async (e) => {
@@ -132,6 +95,24 @@ export default function AccountsPage() {
       alert('账号已创建')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const removeAccount = async (acc) => {
+    const confirmed = window.confirm(
+      `确认删除账号「${acc.name}」？\n\n只会删除面板内的账号与该账号下的本地实例记录，不会调用云厂商删除真实资源。`,
+    )
+    if (!confirmed) return
+
+    setDeletingIds((prev) => [...prev, acc.id])
+    try {
+      await deleteAccount(acc.id)
+      setAccounts((prev) => prev.filter((item) => item.id !== acc.id))
+      setKeypairForm((prev) => (String(prev.account_id) === String(acc.id) ? { ...prev, account_id: '', region: '' } : prev))
+    } catch (error) {
+      window.alert(error.response?.data?.detail || error.message || '删除失败')
+    } finally {
+      setDeletingIds((prev) => prev.filter((id) => id !== acc.id))
     }
   }
 
@@ -177,168 +158,190 @@ export default function AccountsPage() {
     }
   }
 
-
   return (
-    <section className="space-y-6">
-      <div>
-        <h2 className="text-lg font-bold">账号管理</h2>
-        <p className="text-xs text-zinc-400">新增 AWS / DigitalOcean 账号凭证，并用于后续实例与网络操作。</p>
-      </div>
+    <section className="space-y-5">
+      <PageHeader
+        title="账号管理"
+        description="管理 AWS / DigitalOcean 凭证，并创建用于 EC2 / Lightsail 的密钥对。"
+      />
 
-      <form onSubmit={submit} className="grid grid-cols-1 gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 md:grid-cols-2">
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">账号名称</span>
-          <input
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            placeholder="例如 aws-main"
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          />
-        </label>
-
-        <label className="text-sm">
-          <span className="mb-1 block text-zinc-300">云厂商</span>
-          <select
-            value={form.provider}
-            onChange={(e) => setForm({ ...form, provider: e.target.value })}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-          >
-            <option value="aws">AWS</option>
-            <option value="do">DigitalOcean</option>
-          </select>
-        </label>
-
-        {form.provider === 'aws' ? (
-          <>
-            <label className="text-sm">
-              <span className="mb-1 block text-zinc-300">Access Key ID</span>
-              <input
-                value={form.access_key_id}
-                onChange={(e) => setForm({ ...form, access_key_id: e.target.value })}
-                placeholder="AKIA..."
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>新增账号</CardTitle>
+            <CardDescription>凭证仅保存在本地面板数据库，用于后续实例与网络操作。</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="账号名称" required>
+              <Input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="例如 aws-main"
               />
-            </label>
+            </Field>
 
-            <label className="text-sm">
-              <span className="mb-1 block text-zinc-300">Secret Access Key</span>
-              <input
-                type="password"
-                value={form.secret_access_key}
-                onChange={(e) => setForm({ ...form, secret_access_key: e.target.value })}
-                placeholder="..."
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-              />
-            </label>
-          </>
-        ) : (
-          <label className="text-sm md:col-span-2">
-            <span className="mb-1 block text-zinc-300">DO Token</span>
-            <input
-              type="password"
-              value={form.token}
-              onChange={(e) => setForm({ ...form, token: e.target.value })}
-              placeholder="dop_v1_..."
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            />
-          </label>
-        )}
+            <Field label="云厂商" required>
+              <Select
+                value={form.provider}
+                onChange={(e) => setForm({ ...form, provider: e.target.value })}
+              >
+                <option value="aws">AWS</option>
+                <option value="do">DigitalOcean</option>
+              </Select>
+            </Field>
 
-        <div className="md:col-span-2">
-          <button
-            disabled={submitting}
-            className="rounded-xl border border-violet-500/40 bg-violet-600/80 px-4 py-2 text-sm font-semibold transition-all hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {submitting ? '提交中...' : '新增账号'}
-          </button>
-        </div>
-      </form>
+            {form.provider === 'aws' ? (
+              <>
+                <Field label="Access Key ID" required>
+                  <Input
+                    value={form.access_key_id}
+                    onChange={(e) => setForm({ ...form, access_key_id: e.target.value })}
+                    placeholder="AKIA..."
+                    autoComplete="off"
+                  />
+                </Field>
+                <Field label="Secret Access Key" required>
+                  <Input
+                    type="password"
+                    value={form.secret_access_key}
+                    onChange={(e) => setForm({ ...form, secret_access_key: e.target.value })}
+                    placeholder="..."
+                    autoComplete="off"
+                  />
+                </Field>
+              </>
+            ) : (
+              <Field label="DO Token" required className="md:col-span-2">
+                <Input
+                  type="password"
+                  value={form.token}
+                  onChange={(e) => setForm({ ...form, token: e.target.value })}
+                  placeholder="dop_v1_..."
+                  autoComplete="off"
+                />
+              </Field>
+            )}
 
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
-        <div className="mb-3">
-          <h3 className="text-sm font-semibold">创建 AWS 密钥对</h3>
-          <p className="text-xs text-zinc-400">创建成功后会自动下载 .pem 私钥文件（只会返回一次）。</p>
-        </div>
-        <form onSubmit={submitKeypair} className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">AWS 账号</span>
-            <select
-              value={keypairForm.account_id}
-              onChange={(e) => setKeypairForm({ ...keypairForm, account_id: e.target.value })}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              <option value="">请选择</option>
-              {accounts
-                .filter((x) => x.provider === 'aws')
-                .map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name} (ID: {x.id})
+            <div className="md:col-span-2">
+              <Button type="submit" loading={submitting} disabled={submitting}>
+                <Plus size={14} aria-hidden />
+                新增账号
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <KeyRound size={14} className="text-zinc-400" aria-hidden />
+              创建 AWS 密钥对
+            </CardTitle>
+            <CardDescription>创建成功后会自动下载 .pem 私钥（仅返回一次，请妥善保存）。</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submitKeypair} className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <Field label="AWS 账号" required>
+              <Select
+                value={keypairForm.account_id}
+                onChange={(e) => setKeypairForm({ ...keypairForm, account_id: e.target.value })}
+              >
+                <option value="">请选择</option>
+                {accounts
+                  .filter((x) => x.provider === 'aws')
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name} (#{x.id})
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+
+            <Field label="区域" required>
+              <Select
+                value={keypairForm.region}
+                onChange={(e) => setKeypairForm({ ...keypairForm, region: e.target.value })}
+              >
+                <option value="">请选择</option>
+                {awsRegions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {formatRegionLabel(r.id, 'aws')}
                   </option>
                 ))}
-            </select>
-          </label>
+              </Select>
+            </Field>
 
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">区域</span>
-            <select
-              value={keypairForm.region}
-              onChange={(e) => setKeypairForm({ ...keypairForm, region: e.target.value })}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            >
-              <option value="">请选择</option>
-              {awsRegions.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {formatRegionLabel(r.id)}
-                </option>
-              ))}
-            </select>
-          </label>
+            <Field label="密钥对名称" required>
+              <Input
+                value={keypairForm.name}
+                onChange={(e) => setKeypairForm({ ...keypairForm, name: e.target.value })}
+                placeholder="simplepanel-key"
+              />
+            </Field>
 
-          <label className="text-sm">
-            <span className="mb-1 block text-zinc-300">密钥对名称</span>
-            <input
-              value={keypairForm.name}
-              onChange={(e) => setKeypairForm({ ...keypairForm, name: e.target.value })}
-              placeholder="simplepanel-key"
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 outline-none transition-all hover:opacity-80"
-            />
-          </label>
+            <div className="md:col-span-3">
+              <Button type="submit" loading={keypairSubmitting} disabled={keypairSubmitting}>
+                <Download size={14} aria-hidden />
+                创建并下载 PEM
+              </Button>
+              {keypairResult?.key_name ? (
+                <p className="mt-2 text-xs text-emerald-400">已创建：{keypairResult.key_name}</p>
+              ) : null}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
 
-          <div className="md:col-span-3">
-            <button
-              disabled={keypairSubmitting}
-              className="rounded-xl border border-violet-500/40 bg-violet-600/80 px-4 py-2 text-sm font-semibold transition-all hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {keypairSubmitting ? '创建中...' : '创建并下载 PEM'}
-            </button>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>已创建账号</CardTitle>
+            <CardDescription>共 {accounts.length} 个账号</CardDescription>
           </div>
-
-          {keypairResult?.key_name && (
-            <p className="md:col-span-3 text-xs text-emerald-400">已创建：{keypairResult.key_name}</p>
-          )}
-        </form>
-      </div>
-
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-4">
-        <h3 className="mb-3 text-sm font-semibold">已创建账号</h3>
-        {accounts.length === 0 ? (
-          <p className="text-xs text-zinc-400">暂无账号，请先新增。</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            {accounts.map((acc) => (
-              <div key={acc.id} className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-zinc-200">{acc.name}</div>
-                    <div className="mt-1 text-xs text-zinc-400">{acc.provider}</div>
-                    <div className="mt-1 text-[11px] text-zinc-500">ID: {acc.id}</div>
+        </CardHeader>
+        <CardContent>
+          {accounts.length === 0 ? (
+            <EmptyState title="暂无账号" description="请先新增云厂商凭证。" />
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {accounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3 transition-colors hover:border-zinc-700"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-zinc-100">{acc.name}</div>
+                      <div className="mt-1 text-[11px] uppercase tracking-wide text-zinc-500">{acc.provider}</div>
+                      <div className="mt-1 font-mono text-[11px] text-zinc-600">ID · {acc.id}</div>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] uppercase text-zinc-400">
+                        {acc.provider}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={deletingIds.includes(acc.id)}
+                        loading={deletingIds.includes(acc.id)}
+                        onClick={() => removeAccount(acc)}
+                      >
+                        <Trash2 size={12} aria-hidden />
+                        删除
+                      </Button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </section>
   )
 }

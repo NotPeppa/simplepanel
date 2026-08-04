@@ -1,7 +1,6 @@
 from datetime import datetime
 import json
-import logging
-from botocore.exceptions import ClientError, SSLError
+from botocore.exceptions import ClientError
 
 from fastapi import HTTPException
 from sqlmodel import Session, select
@@ -9,7 +8,7 @@ from sqlmodel import Session, select
 from app.models.entities import Instance
 from app.providers.aws.client import AwsProvider
 from app.providers.do.client import DoProvider
-from app.services.accounts import get_account, list_accounts
+from app.services.accounts import get_account
 from app.schemas.common import format_exception
 
 
@@ -19,55 +18,7 @@ def list_instances(session: Session, provider: str | None = None, account_id: in
         stmt = stmt.where(Instance.provider == provider)
     if account_id:
         stmt = stmt.where(Instance.account_id == account_id)
-    items = list(session.exec(stmt).all())
-
-    aws_instances = [x for x in items if x.provider == "aws" and x.resource_type == "ec2" and x.external_id]
-    if aws_instances:
-        account_ids = {x.account_id for x in aws_instances}
-        for account_id in account_ids:
-            account = get_account(session, account_id)
-            if not account:
-                continue
-            region_map: dict[str, list[Instance]] = {}
-            for inst in aws_instances:
-                if inst.account_id != account_id:
-                    continue
-                region_map.setdefault(inst.region, []).append(inst)
-            for region, region_instances in region_map.items():
-                client = AwsProvider(account.credentials_json, region)
-                try:
-                    details = client.describe_ec2_instances([x.external_id for x in region_instances])
-                except (ClientError, SSLError) as exc:
-                    logging.warning(
-                        "aws instance refresh failed: account=%s region=%s error=%s",
-                        account_id,
-                        region,
-                        format_exception(exc),
-                    )
-                    continue
-                type_specs = client.get_ec2_instance_type_specs(
-                    list({info.get("metadata", {}).get("InstanceType") for info in details.values() if info.get("metadata")})
-                )
-                for inst in region_instances:
-                    info = details.get(inst.external_id)
-                    if not info:
-                        continue
-                    if info.get("status"):
-                        inst.status = info["status"]
-                    if info.get("public_ipv4") is not None:
-                        inst.public_ipv4 = info.get("public_ipv4", "")
-                    if info.get("public_ipv6") is not None:
-                        inst.public_ipv6 = info.get("public_ipv6", "")
-                    if info.get("metadata") and info["metadata"].get("InstanceType") in type_specs:
-                        info["metadata"]["spec"] = type_specs[info["metadata"]["InstanceType"]]
-                    inst.metadata_json = json.dumps(info.get("metadata", {}), default=str, ensure_ascii=False)
-                    inst.updated_at = datetime.utcnow()
-                    session.add(inst)
-        session.commit()
-        for inst in aws_instances:
-            session.refresh(inst)
-
-    return items
+    return list(session.exec(stmt).all())
 
 
 def get_instance(session: Session, instance_id: int) -> Instance:
@@ -152,117 +103,6 @@ def create_instances(
         session.commit()
         session.refresh(item)
         result.append(item)
-    return result
-
-
-def _upsert_instance(session: Session, payload: dict, provider: str, resource_type: str, account_id: int, region: str) -> Instance:
-    external_id = str(payload.get("external_id", ""))
-    existing = session.exec(
-        select(Instance).where(Instance.provider == provider, Instance.external_id == external_id)
-    ).first()
-    if existing:
-        existing.name = payload.get("name", existing.name)
-        existing.region = region or existing.region
-        existing.status = payload.get("status", existing.status)
-        existing.public_ipv4 = payload.get("public_ipv4", existing.public_ipv4)
-        existing.public_ipv6 = payload.get("public_ipv6", existing.public_ipv6)
-        existing.ipv6_enabled = bool(payload.get("ipv6_enabled", existing.ipv6_enabled))
-        existing.metadata_json = json.dumps(payload.get("metadata", {}), default=str, ensure_ascii=False)
-        existing.updated_at = datetime.utcnow()
-        session.add(existing)
-        session.commit()
-        session.refresh(existing)
-        return existing
-
-    if not external_id:
-        raise HTTPException(status_code=400, detail="external id missing")
-
-    item = Instance(
-        provider=provider,
-        resource_type=resource_type,
-        external_id=external_id,
-        name=payload.get("name", ""),
-        region=region,
-        status=payload.get("status", "pending"),
-        public_ipv4=payload.get("public_ipv4", ""),
-        public_ipv6=payload.get("public_ipv6", ""),
-        ipv6_enabled=bool(payload.get("ipv6_enabled", False)),
-        account_id=account_id,
-        metadata_json=json.dumps(payload.get("metadata", {}), default=str, ensure_ascii=False),
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
-    )
-    session.add(item)
-    session.commit()
-    session.refresh(item)
-    return item
-
-
-def sync_account_instances(session: Session, account_id: int) -> list[Instance]:
-    account = get_account(session, account_id)
-    if not account:
-        raise HTTPException(status_code=404, detail="account not found")
-
-    synced: list[Instance] = []
-    if account.provider == "aws":
-        bootstrap_region = json.loads(account.credentials_json or "{}").get("region") or "us-east-1"
-        client = AwsProvider(account.credentials_json, bootstrap_region)
-        ec2_region_items = client.list_regions()
-        ec2_regions = [x.get("id") for x in ec2_region_items if x.get("id")]
-        lightsail_region_items = client.list_lightsail_regions()
-        lightsail_regions = [x.get("id") for x in lightsail_region_items if x.get("id")]
-        logging.warning(
-            "aws sync regions account %s ec2=%s lightsail=%s",
-            account_id,
-            ",".join(ec2_regions) or "-",
-            ",".join(lightsail_regions) or "-",
-        )
-        for region in sorted(set(ec2_regions + lightsail_regions)):
-            regional_client = AwsProvider(account.credentials_json, region)
-            if region in ec2_regions:
-                ec2_items = regional_client.list_ec2_instances()
-                for payload in ec2_items:
-                    synced.append(_upsert_instance(session, payload, "aws", "ec2", account_id, region))
-            if region in lightsail_regions:
-                lightsail_items = regional_client.list_lightsail_instances()
-                if not lightsail_items:
-                    logging.warning("lightsail list empty or failed for account %s region %s", account_id, region)
-                    continue
-                for payload in lightsail_items:
-                    synced.append(_upsert_instance(session, payload, "aws", "lightsail", account_id, region))
-
-        if not lightsail_regions:
-            ec2_candidate = [r for r in ec2_region_items if r.get("id") and r.get("status") == "opt-in-not-required"]
-            fallback_regions = [r["id"] for r in ec2_candidate]
-            logging.warning(
-                "lightsail regions empty, fallback to ec2 opt-in-not-required regions=%s",
-                ",".join(fallback_regions) or "-",
-            )
-            for region in fallback_regions:
-                regional_client = AwsProvider(account.credentials_json, region)
-                lightsail_items = regional_client.list_lightsail_instances()
-                if not lightsail_items:
-                    logging.warning("lightsail list empty or failed for account %s region %s", account_id, region)
-                    continue
-                for payload in lightsail_items:
-                    synced.append(_upsert_instance(session, payload, "aws", "lightsail", account_id, region))
-    elif account.provider == "do":
-        token = json.loads(account.credentials_json or "{}").get("token", "")
-        client = DoProvider(token)
-        droplet_items = client.list_droplets()
-        for payload in droplet_items:
-            region = payload.get("region", "")
-            synced.append(_upsert_instance(session, payload, "do", "droplet", account_id, region))
-    else:
-        raise HTTPException(status_code=400, detail="unsupported provider")
-
-    return synced
-
-
-def sync_all_instances(session: Session) -> dict[int, list[Instance]]:
-    result: dict[int, list[Instance]] = {}
-    for account in list_accounts(session):
-        result[account.id] = sync_account_instances(session, account.id)
     return result
 
 
