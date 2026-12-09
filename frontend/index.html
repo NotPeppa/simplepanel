@@ -3,38 +3,93 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SimplePanel</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/logo.svg" />
+    <title>SimplePanel · 多云基础设施控制台</title>
+    <script>
+      try {
+        const savedTheme = localStorage.getItem('sp_theme')
+        if (savedTheme === 'light') {
+          document.documentElement.classList.remove('dark')
+        } else {
+          document.documentElement.classList.add('dark')
+        }
+      } catch (e) {}
+    </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
+      const withAlpha = (v) => `rgb(var(${v}) / <alpha-value>)`
       tailwind.config = {
         darkMode: 'class',
         theme: {
           extend: {
             colors: {
               brand: {
-                400: '#a78bfa',
-                500: '#7c3aed',
-                600: '#6d28d9',
+                50: '#f0f9ff',
+                100: '#e0f2fe',
+                200: '#bae6fd',
+                300: '#7dd3fc',
+                400: '#38bdf8',
+                500: '#0ea5e9',
+                600: '#0284c7',
+                700: '#0369a1',
+                800: '#075985',
+                900: '#0c4a6e',
               },
-              panel: {
-                bg: '#020617',
-                surface: '#0f172a',
-                border: '#1f2937',
+              canvas: withAlpha('--sp-canvas'),
+              surface: {
+                DEFAULT: withAlpha('--sp-surface'),
+                2: withAlpha('--sp-surface-2'),
+                3: withAlpha('--sp-surface-3'),
+              },
+              'panel-border': {
+                DEFAULT: withAlpha('--sp-border'),
+                strong: withAlpha('--sp-border-strong'),
+              },
+              ink: {
+                DEFAULT: withAlpha('--sp-ink'),
+                secondary: withAlpha('--sp-ink-secondary'),
+                muted: withAlpha('--sp-ink-muted'),
+                faint: withAlpha('--sp-ink-faint'),
               },
             },
             fontFamily: {
-              sans: ['Fira Sans', 'Inter', 'system-ui', 'sans-serif'],
-              mono: ['Fira Code', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+              sans: ['"Plus Jakarta Sans"', 'Inter', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', '-apple-system', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
             },
             boxShadow: {
-              panel: '0 1px 0 rgba(255,255,255,0.03), 0 8px 24px rgba(0,0,0,0.35)',
+              panel: 'var(--sp-shadow-panel)',
+              pop: 'var(--sp-shadow-pop)',
+              glow: '0 0 0 1px rgba(14, 165, 233, 0.3), 0 6px 22px -4px rgba(14, 165, 233, 0.28)',
+              card: 'var(--sp-shadow-card)',
+            },
+            keyframes: {
+              'fade-up': {
+                '0%': { opacity: '0', transform: 'translateY(8px)' },
+                '100%': { opacity: '1', transform: 'translateY(0)' },
+              },
+              'slide-in': {
+                '0%': { opacity: '0', transform: 'translateX(14px) scale(0.98)' },
+                '100%': { opacity: '1', transform: 'translateX(0) scale(1)' },
+              },
+              'scale-in': {
+                '0%': { opacity: '0', transform: 'scale(0.96)' },
+                '100%': { opacity: '1', transform: 'scale(1)' },
+              },
+            },
+            animation: {
+              'fade-up': 'fade-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) both',
+              'slide-in': 'slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both',
+              'scale-in': 'scale-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both',
             },
           },
         },
       }
     </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   </head>
-  <body class="bg-slate-950 text-slate-50 antialiased">
+  <body class="bg-canvas text-ink antialiased selection:bg-brand-500/25 selection:text-brand-600 dark:selection:text-brand-200">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

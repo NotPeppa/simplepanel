@@ -202,6 +202,21 @@ class AwsProvider:
             "private_key_pem": resp.get("KeyMaterial", ""),
         }
 
+    def create_lightsail_key_pair(self, name: str) -> dict[str, str]:
+        resp = self.lightsail.create_key_pair(keyPairName=name)
+        return {
+            "key_name": (resp.get("keyPair") or {}).get("name", name),
+            "private_key_pem": resp.get("privateKeyBase64", ""),
+        }
+
+    def import_key_pair(self, name: str, public_key: bytes) -> dict[str, str]:
+        resp = self.ec2.import_key_pair(KeyName=name, PublicKeyMaterial=public_key)
+        return {"key_name": resp.get("KeyName", name)}
+
+    def import_lightsail_key_pair(self, name: str, public_key_openssh: str) -> dict[str, str]:
+        resp = self.lightsail.import_key_pair(keyPairName=name, publicKeyBase64=public_key_openssh)
+        return {"key_name": name, "operation_id": (resp.get("operation") or {}).get("id", "")}
+
     def describe_ec2_instances(self, instance_ids: list[str]) -> dict[str, dict[str, str]]:
         if not instance_ids:
             return {}
@@ -471,22 +486,20 @@ class AwsProvider:
                 meta["spec"] = type_specs[instance_type]
         return items
 
-    def list_lightsail_regions(self) -> list[dict[str, str]]:
-        try:
-            resp = self.lightsail.get_regions()
-        except (ClientError, SSLError) as exc:
-            if isinstance(exc, ClientError):
-                code = exc.response.get("Error", {}).get("Code", "")
-                if code in {"AccessDeniedException", "UnauthorizedOperation"}:
-                    logging.warning("lightsail get_regions denied: %s", code)
-                    return []
-            logging.warning("lightsail get_regions failed: %s", exc)
-            return []
-        items: list[dict[str, str]] = []
+    def list_lightsail_regions(self, include_availability_zones: bool = False) -> list[dict[str, Any]]:
+        resp = self.lightsail.get_regions(includeAvailabilityZones=include_availability_zones)
+        items: list[dict[str, Any]] = []
         for r in resp.get("regions", []):
             name = r.get("name") or r.get("regionName")
             if name:
-                items.append({"id": name, "name": name})
+                item: dict[str, Any] = {"id": name, "name": name}
+                if include_availability_zones:
+                    item["availability_zones"] = [
+                        {"id": zone["zoneName"], "name": zone["zoneName"]}
+                        for zone in r.get("availabilityZones", [])
+                        if zone.get("zoneName") and zone.get("state", "available") == "available"
+                    ]
+                items.append(item)
         return items
 
     def get_ec2_instance_type_specs(self, instance_types: list[str]) -> dict[str, dict[str, Any]]:
@@ -620,9 +633,15 @@ class AwsProvider:
 
     def create_lightsail(self, name: str, image: str, size: str, extra: dict | None = None) -> dict[str, Any]:
         extra = extra or {}
+        regions = self.list_lightsail_regions(include_availability_zones=True)
+        region = next((r for r in regions if r["id"] == self.region), None)
+        zones = [zone["id"] for zone in (region or {}).get("availability_zones", [])]
+        availability_zone = str(extra.get("availability_zone") or "").strip() or (zones[0] if zones else "")
+        if availability_zone not in zones:
+            raise ValueError(f"{self.region} 没有可用的 Lightsail 可用区，或所选可用区无效")
         kwargs = {
             "instanceNames": [name],
-            "availabilityZone": extra.get("availability_zone", "all"),
+            "availabilityZone": availability_zone,
             "blueprintId": image,
             "bundleId": size,
         }
@@ -692,19 +711,38 @@ class AwsProvider:
         from_port: int | None = None,
         to_port: int | None = None,
         cidr: str | None = None,
+        cidr_ipv6: str | None = None,
     ) -> dict[str, Any]:
-        port_info = {
-            "protocol": protocol,
-            "fromPort": from_port,
-            "toPort": to_port,
-        }
-        kwargs: dict[str, Any] = {
-            "instanceName": instance_name,
-            "portInfo": port_info,
-        }
+        return self.lightsail.open_instance_public_ports(
+            instanceName=instance_name,
+            portInfo=self._lightsail_port_info(protocol, from_port, to_port, cidr, cidr_ipv6),
+        )
+
+    @staticmethod
+    def _lightsail_port_info(
+        protocol: str,
+        from_port: int | None,
+        to_port: int | None,
+        cidr: str | None,
+        cidr_ipv6: str | None,
+    ) -> dict[str, Any]:
+        normalized = {"-1": "all", "58": "icmpv6"}.get(protocol.lower(), protocol.lower())
+        if normalized not in {"tcp", "udp", "icmp", "icmpv6", "all"}:
+            raise ValueError(f"Lightsail 不支持协议 {protocol}")
+        port_info: dict[str, Any] = {"protocol": normalized}
+        if normalized == "all":
+            port_info["fromPort"] = 0
+            port_info["toPort"] = 65535
+        else:
+            if from_port is None or to_port is None:
+                raise ValueError("Lightsail 规则需要填写起始和结束端口")
+            port_info["fromPort"] = from_port
+            port_info["toPort"] = to_port
         if cidr:
-            kwargs["allowedIps"] = [cidr]
-        return self.lightsail.open_instance_public_ports(**kwargs)
+            port_info["cidrs"] = [cidr]
+        if cidr_ipv6:
+            port_info["ipv6Cidrs"] = [cidr_ipv6]
+        return port_info
 
     def remove_security_group_rule(
         self,
@@ -740,16 +778,9 @@ class AwsProvider:
         from_port: int | None = None,
         to_port: int | None = None,
         cidr: str | None = None,
+        cidr_ipv6: str | None = None,
     ) -> dict[str, Any]:
-        port_info = {
-            "protocol": protocol,
-            "fromPort": from_port,
-            "toPort": to_port,
-        }
-        kwargs: dict[str, Any] = {
-            "instanceName": instance_name,
-            "portInfo": port_info,
-        }
-        if cidr:
-            kwargs["allowedIps"] = [cidr]
-        return self.lightsail.close_instance_public_ports(**kwargs)
+        return self.lightsail.close_instance_public_ports(
+            instanceName=instance_name,
+            portInfo=self._lightsail_port_info(protocol, from_port, to_port, cidr, cidr_ipv6),
+        )

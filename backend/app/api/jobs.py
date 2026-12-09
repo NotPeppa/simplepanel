@@ -5,6 +5,7 @@ from sqlmodel import Session
 
 from app.core.database import get_session
 from app.core.security import require_api_key
+from app.schemas.common import format_utc_iso
 from app.services.jobs import list_jobs, list_audits, get_job
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"], dependencies=[Depends(require_api_key)])
@@ -17,6 +18,12 @@ def _job_to_dict(x) -> dict:
             result = json.loads(result or "{}")
         except json.JSONDecodeError:
             result = {}
+    request = getattr(x, "request_payload", "{}")
+    if isinstance(request, str):
+        try:
+            request = json.loads(request or "{}")
+        except json.JSONDecodeError:
+            request = {}
     return {
         "id": x.id,
         "provider": x.provider,
@@ -24,9 +31,12 @@ def _job_to_dict(x) -> dict:
         "target_type": x.target_type,
         "target_id": x.target_id,
         "status": x.status,
+        "request": request,
         "result": result,
         "result_payload": x.result_payload,
         "error_message": x.error_message or "",
+        "created_at": format_utc_iso(getattr(x, "created_at", None)),
+        "updated_at": format_utc_iso(getattr(x, "updated_at", None)),
     }
 
 
@@ -56,7 +66,7 @@ def get_audits(session: Session = Depends(get_session)):
                 "target_id": x.target_id,
                 "success": x.success,
                 "detail": x.detail,
-                "created_at": x.created_at,
+                "created_at": format_utc_iso(x.created_at),
             }
             for x in items
         ],

@@ -9,10 +9,24 @@ from sqlmodel import Session, select
 from app.models.entities import Instance, AuditLog
 from app.providers.aws.client import AwsProvider
 from app.providers.do.client import DoProvider
-from app.schemas.common import format_exception
+from app.schemas.common import format_exception, format_utc_iso
 from app.services.accounts import get_account
+from app.services.metadata import LIGHTSAIL_SUPPORTED_REGIONS
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_regions(regions: list[str] | None) -> list[str]:
+    if not regions:
+        return []
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in regions:
+        code = str(raw or "").strip()
+        if code and code not in seen:
+            seen.add(code)
+            normalized.append(code)
+    return normalized
 
 
 def _resolve_region(payload: dict, fallback: str = "") -> str:
@@ -137,43 +151,90 @@ def _reconcile_region(
     return removed
 
 
-def _sync_aws_account(session: Session, account, account_id: int) -> dict:
-    bootstrap_region = json.loads(account.credentials_json or "{}").get("region") or "us-east-1"
-    client = AwsProvider(account.credentials_json, bootstrap_region)
+def _sync_aws_account(
+    session: Session,
+    account,
+    account_id: int,
+    resource_type: str = "all",
+    regions: list[str] | None = None,
+) -> dict:
+    selected_regions = _normalize_regions(regions)
 
-    try:
-        ec2_region_items = client.list_regions()
-        lightsail_region_items = client.list_lightsail_regions()
-    except Exception as exc:
-        return {
-            "account_id": account_id,
-            "synced": 0,
-            "created": 0,
-            "updated": 0,
-            "removed": 0,
-            "regions_ok": [],
-            "errors": [{"region": "*", "error": format_exception(exc)}],
-            "enum_failed": True,
-        }
-
-    ec2_regions = [str(x.get("id")) for x in ec2_region_items if x.get("id")]
-    lightsail_regions = [str(x.get("id")) for x in lightsail_region_items if x.get("id")]
-
-    if not lightsail_regions:
-        lightsail_regions = [
-            str(r["id"])
-            for r in ec2_region_items
-            if r.get("id") and r.get("status") == "opt-in-not-required"
-        ]
-        logger.info(
-            "lightsail regions empty, fallback to ec2 opt-in-not-required regions=%s",
-            ",".join(lightsail_regions) or "-",
+    if selected_regions:
+        if resource_type == "lightsail":
+            unsupported = [r for r in selected_regions if r not in LIGHTSAIL_SUPPORTED_REGIONS]
+            if unsupported:
+                return {
+                    "account_id": account_id,
+                    "requested_regions": selected_regions,
+                    "synced": 0,
+                    "created": 0,
+                    "updated": 0,
+                    "removed": 0,
+                    "regions_ok": [],
+                    "errors": [{"region": r, "error": f"{r} 不是 Lightsail 支持的区域"} for r in unsupported],
+                    "enum_failed": True,
+                }
+        ec2_regions = list(selected_regions) if resource_type in {"all", "ec2"} else []
+        lightsail_regions = (
+            [r for r in selected_regions if r in LIGHTSAIL_SUPPORTED_REGIONS]
+            if resource_type in {"all", "lightsail"}
+            else []
         )
+        all_regions = list(selected_regions)
+    else:
+        bootstrap_region = json.loads(account.credentials_json or "{}").get("region") or "us-east-1"
+        client = AwsProvider(account.credentials_json, bootstrap_region)
 
-    all_regions = sorted(set(ec2_regions + lightsail_regions))
+        try:
+            ec2_region_items = client.list_regions() if resource_type in {"all", "ec2"} else []
+            lightsail_region_items = client.list_lightsail_regions() if resource_type in {"all", "lightsail"} else []
+        except Exception as exc:
+            return {
+                "account_id": account_id,
+                "requested_regions": [],
+                "synced": 0,
+                "created": 0,
+                "updated": 0,
+                "removed": 0,
+                "regions_ok": [],
+                "errors": [{"region": "*", "error": format_exception(exc)}],
+                "enum_failed": True,
+            }
+
+        ec2_regions = [str(x.get("id")) for x in ec2_region_items if x.get("id")]
+        lightsail_regions = [str(x.get("id")) for x in lightsail_region_items if x.get("id")]
+
+        if resource_type == "lightsail" and not lightsail_regions:
+            return {
+                "account_id": account_id,
+                "requested_regions": [],
+                "synced": 0,
+                "created": 0,
+                "updated": 0,
+                "removed": 0,
+                "regions_ok": [],
+                "errors": [{"region": "*", "error": "无法获取 Lightsail 区域，请检查 lightsail:GetRegions 权限"}],
+                "enum_failed": True,
+            }
+
+        if resource_type == "all" and not lightsail_regions:
+            lightsail_regions = [
+                str(r["id"])
+                for r in ec2_region_items
+                if r.get("id") and r.get("status") == "opt-in-not-required"
+            ]
+            logger.info(
+                "lightsail regions empty, fallback to ec2 opt-in-not-required regions=%s",
+                ",".join(lightsail_regions) or "-",
+            )
+
+        all_regions = sorted(set(ec2_regions + lightsail_regions))
+
     logger.info(
-        "aws sync regions account %s ec2=%s lightsail=%s",
+        "aws sync regions account %s selected=%s ec2=%s lightsail=%s",
         account_id,
+        ",".join(selected_regions) or "ALL",
         ",".join(ec2_regions) or "-",
         ",".join(lightsail_regions) or "-",
     )
@@ -250,6 +311,7 @@ def _sync_aws_account(session: Session, account, account_id: int) -> dict:
 
     return {
         "account_id": account_id,
+        "requested_regions": selected_regions,
         "synced": synced,
         "created": created,
         "updated": updated,
@@ -325,15 +387,28 @@ def _sync_do_account(session: Session, account, account_id: int) -> dict:
     }
 
 
-def sync_account_instances(session: Session, account_id: int) -> dict:
+def sync_account_instances(
+    session: Session,
+    account_id: int,
+    resource_type: str = "all",
+    regions: list[str] | None = None,
+) -> dict:
     """Sync one account. Returns stats dict with enum_failed flag for job status."""
     account = get_account(session, account_id)
     if not account:
         raise HTTPException(status_code=404, detail="account not found")
 
+    selected_regions = _normalize_regions(regions)
+
     if account.provider == "aws":
-        return _sync_aws_account(session, account, account_id)
+        if resource_type not in {"all", "ec2", "lightsail"}:
+            raise HTTPException(status_code=400, detail="unsupported aws sync resource type")
+        return _sync_aws_account(session, account, account_id, resource_type, regions=selected_regions)
     if account.provider == "do":
+        if resource_type != "all":
+            raise HTTPException(status_code=400, detail="resource type not available for do")
+        if selected_regions:
+            raise HTTPException(status_code=400, detail="regions filter not available for do")
         return _sync_do_account(session, account, account_id)
     raise HTTPException(status_code=400, detail="unsupported provider")
 
@@ -428,6 +503,6 @@ def refresh_instance(session: Session, instance_id: int) -> dict:
             "ipv6_enabled": inst.ipv6_enabled,
             "account_id": inst.account_id,
             "metadata": json.loads(inst.metadata_json or "{}"),
-            "updated_at": inst.updated_at.isoformat() if inst.updated_at else None,
+            "updated_at": format_utc_iso(inst.updated_at),
         },
     }

@@ -18,6 +18,9 @@ venv/
 *.sqlite3
 *.log
 celerybeat-schedule*
+infra/data/
+data/
+backend/static/
 
 # Local secrets and downloaded private keys
 .env

@@ -1,16 +1,52 @@
-@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
 
 :root {
-  --color-bg: #020617;
-  --color-surface: #0f172a;
-  --color-surface-2: #111827;
-  --color-border: #1f2937;
-  --color-fg: #f8fafc;
-  --color-muted: #94a3b8;
-  --color-primary: #7c3aed;
-  --color-accent: #22c55e;
-  --color-danger: #ef4444;
-  --color-ring: rgba(124, 58, 237, 0.35);
+  --sp-canvas: 244 247 251;
+  --sp-surface: 255 255 255;
+  --sp-surface-2: 248 250 252;
+  --sp-surface-3: 238 242 248;
+  --sp-border: 223 230 240;
+  --sp-border-strong: 197 208 224;
+  --sp-ink: 15 23 42;
+  --sp-ink-secondary: 51 65 85;
+  --sp-ink-muted: 100 116 139;
+  --sp-ink-faint: 148 163 184;
+
+  --sp-shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -10px rgba(15, 23, 42, 0.07);
+  --sp-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 4px 12px -4px rgba(15, 23, 42, 0.05);
+  --sp-shadow-pop: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+  --sp-grid-line: rgba(15, 23, 42, 0.035);
+  --sp-glow-a: rgba(14, 165, 233, 0.08);
+  --sp-glow-b: rgba(16, 185, 129, 0.05);
+  --sp-scrollbar: #cbd5e1;
+  --sp-option-bg: #ffffff;
+  --sp-option-fg: #0f172a;
+  color-scheme: light;
+}
+
+html.dark {
+  --sp-canvas: 9 13 22;
+  --sp-surface: 15 21 34;
+  --sp-surface-2: 20 28 45;
+  --sp-surface-3: 28 38 60;
+  --sp-border: 32 43 66;
+  --sp-border-strong: 52 68 99;
+  --sp-ink: 241 245 249;
+  --sp-ink-secondary: 203 213 225;
+  --sp-ink-muted: 148 163 184;
+  --sp-ink-faint: 100 116 139;
+
+  --sp-shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.035) inset, 0 14px 34px -14px rgba(0, 0, 0, 0.6);
+  --sp-shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 6px 18px -8px rgba(0, 0, 0, 0.45);
+  --sp-shadow-pop: 0 16px 40px -10px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+
+  --sp-grid-line: rgba(148, 163, 184, 0.04);
+  --sp-glow-a: rgba(14, 165, 233, 0.11);
+  --sp-glow-b: rgba(20, 184, 166, 0.06);
+  --sp-scrollbar: #28354f;
+  --sp-option-bg: #0f1522;
+  --sp-option-fg: #f1f5f9;
   color-scheme: dark;
 }
 
@@ -26,9 +62,17 @@ body,
 
 body {
   margin: 0;
-  font-family: 'Fira Sans', Inter, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
-  background: var(--color-bg);
-  color: var(--color-fg);
+  font-family: 'Plus Jakarta Sans', 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  background-color: rgb(var(--sp-canvas));
+  background-image:
+    radial-gradient(920px 460px at 84% -8%, var(--sp-glow-a), transparent 62%),
+    radial-gradient(680px 380px at -6% 6%, var(--sp-glow-b), transparent 58%),
+    linear-gradient(to right, var(--sp-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--sp-grid-line) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
+  background-attachment: fixed;
+  color: rgb(var(--sp-ink));
+  font-feature-settings: 'cv02', 'cv03', 'cv04';
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -45,6 +89,33 @@ a,
   -webkit-tap-highlight-color: transparent;
 }
 
+input[type='file'] {
+  color: rgb(var(--sp-ink-muted));
+}
+
+input[type='file']::file-selector-button {
+  margin-right: 10px;
+  border: 1px solid rgb(var(--sp-border));
+  border-radius: 8px;
+  background: rgb(var(--sp-surface-2));
+  color: rgb(var(--sp-ink));
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+input[type='file']::file-selector-button:hover {
+  border-color: rgb(var(--sp-border-strong));
+  background: rgb(var(--sp-surface-3));
+}
+
+select option {
+  background-color: var(--sp-option-bg);
+  color: var(--sp-option-fg);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -56,18 +127,17 @@ a,
   }
 }
 
-/* subtle scrollbar for dense tables */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #334155 transparent;
+  scrollbar-color: var(--sp-scrollbar) transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 *::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: var(--sp-scrollbar);
   border-radius: 999px;
 }

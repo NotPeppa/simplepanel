@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sp-logo-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14213A" />
+      <stop offset="55%" stop-color="#0B1324" />
+      <stop offset="100%" stop-color="#070C17" />
+    </linearGradient>
+    <radialGradient id="sp-logo-glow" cx="24%" cy="18%" r="76%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#0EA5E9" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="sp-logo-eglow" cx="72%" cy="28%" r="38%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sp-logo-rim" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.68" />
+      <stop offset="48%" stop-color="#38BDF8" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#1E293B" stop-opacity="0.55" />
+    </linearGradient>
+    <linearGradient id="sp-logo-low" x1="18" y1="28" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="sp-logo-top" x1="15" y1="14" x2="38" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#93DBFD" />
+    </linearGradient>
+    <linearGradient id="sp-logo-dot" x1="42" y1="14" x2="48" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <clipPath id="sp-logo-fold">
+      <path d="M 0 0 H 64.5 L 26.5 38 H 0 Z" />
+    </clipPath>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#sp-logo-bg)" />
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#sp-logo-glow)" />
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#sp-logo-eglow)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#sp-logo-rim)" stroke-width="1.5" />
+
+  <path
+    d="M 35.8 18 H 25.5 A 7 7 0 0 0 25.5 32 H 38.5 A 7 7 0 0 1 38.5 46 H 19.2"
+    stroke="url(#sp-logo-low)"
+    stroke-width="7.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M 35.8 18 H 25.5 A 7 7 0 0 0 25.5 32 H 38.5"
+    stroke="url(#sp-logo-top)"
+    stroke-width="7.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    clip-path="url(#sp-logo-fold)"
+  />
+
+  <circle cx="45.2" cy="18" r="5.6" fill="#34D399" fill-opacity="0.22" />
+  <circle cx="45.2" cy="18" r="3.6" fill="url(#sp-logo-dot)" />
+</svg>

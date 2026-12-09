@@ -28,7 +28,12 @@ def _release_account(account_id: int) -> None:
         _running_accounts.discard(account_id)
 
 
-def run_sync_job(account_id: int, job_id: int) -> None:
+def run_sync_job(
+    account_id: int,
+    job_id: int,
+    resource_type: str = "all",
+    regions: list[str] | None = None,
+) -> None:
     if not _try_acquire_account(account_id):
         with Session(engine) as session:
             update_job(
@@ -44,7 +49,7 @@ def run_sync_job(account_id: int, job_id: int) -> None:
         with Session(engine) as session:
             update_job(session, job_id, "running")
             try:
-                result = sync_account_instances(session, account_id)
+                result = sync_account_instances(session, account_id, resource_type, regions=regions)
             except Exception as exc:
                 logger.exception("run_sync_job failed account=%s job=%s", account_id, job_id)
                 update_job(session, job_id, "failed", {"account_id": account_id}, format_exception(exc))
@@ -52,6 +57,8 @@ def run_sync_job(account_id: int, job_id: int) -> None:
 
             payload = {
                 "account_id": result.get("account_id", account_id),
+                "resource_type": resource_type,
+                "requested_regions": result.get("requested_regions", regions or []),
                 "synced": result.get("synced", 0),
                 "created": result.get("created", 0),
                 "updated": result.get("updated", 0),

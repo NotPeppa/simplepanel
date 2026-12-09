@@ -238,15 +238,18 @@ def add_aws_lightsail_firewall_rule(
     from_port: int | None = None,
     to_port: int | None = None,
     cidr: str | None = None,
+    cidr_ipv6: str | None = None,
 ) -> dict:
     account = get_account(session, account_id)
     if not account or account.provider != "aws":
         raise HTTPException(status_code=404, detail="aws account not found")
     client = AwsProvider(account.credentials_json, region)
     try:
-        return client.add_lightsail_firewall_rule(instance_name, protocol, from_port, to_port, cidr)
+        return client.add_lightsail_firewall_rule(instance_name, protocol, from_port, to_port, cidr, cidr_ipv6)
     except ClientError as exc:
         raise HTTPException(status_code=400, detail=format_exception(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def remove_aws_lightsail_firewall_rule(
@@ -258,15 +261,18 @@ def remove_aws_lightsail_firewall_rule(
     from_port: int | None = None,
     to_port: int | None = None,
     cidr: str | None = None,
+    cidr_ipv6: str | None = None,
 ) -> dict:
     account = get_account(session, account_id)
     if not account or account.provider != "aws":
         raise HTTPException(status_code=404, detail="aws account not found")
     client = AwsProvider(account.credentials_json, region)
     try:
-        return client.remove_lightsail_firewall_rule(instance_name, protocol, from_port, to_port, cidr)
+        return client.remove_lightsail_firewall_rule(instance_name, protocol, from_port, to_port, cidr, cidr_ipv6)
     except ClientError as exc:
         raise HTTPException(status_code=400, detail=format_exception(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def add_aws_security_group_rule(

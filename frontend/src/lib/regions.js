@@ -48,6 +48,28 @@ export const DO_REGION_LABELS = {
   blr1: '班加罗尔',
 }
 
+export const LIGHTSAIL_SUPPORTED_REGIONS = [
+  'us-east-1',
+  'us-east-2',
+  'us-west-2',
+  'ap-east-1',
+  'ap-south-1',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-southeast-3',
+  'ap-southeast-5',
+  'ap-northeast-1',
+  'ap-northeast-2',
+  'ca-central-1',
+  'eu-central-1',
+  'eu-north-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-south-2',
+  'sa-east-1',
+]
+
 export function formatRegionLabel(region, provider = 'aws', multiline = false) {
   if (!region) return '-'
   let label = ''
@@ -57,11 +79,31 @@ export function formatRegionLabel(region, provider = 'aws', multiline = false) {
   return multiline ? `${label}\n${region}` : `${label} · ${region}`
 }
 
-export function formatRelativeTime(value) {
-  if (!value) return '-'
-  const ts = new Date(value).getTime()
+export function parseApiTimestamp(value) {
+  if (!value) return NaN
+  if (value instanceof Date) return value.getTime()
+  if (typeof value === 'number') return value
+  const str = String(value).trim()
+  if (!str) return NaN
+  // 兼容后端历史无时区后缀的 UTC ISO 字符串（如 "2026-12-09T08:53:00.123456"）
+  const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(str)
+  const normalized = hasTz ? str : `${str.replace(' ', 'T')}Z`
+  return new Date(normalized).getTime()
+}
+
+export function formatLocalDateTime(value) {
+  const ts = parseApiTimestamp(value)
   if (Number.isNaN(ts)) return '-'
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  const d = new Date(ts)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+export function formatRelativeTime(value, nowMs = Date.now()) {
+  const ts = parseApiTimestamp(value)
+  if (Number.isNaN(ts)) return '-'
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000))
+  if (diffSec < 10) return '刚刚'
   if (diffSec < 60) return `${diffSec} 秒前`
   const diffMin = Math.floor(diffSec / 60)
   if (diffMin < 60) return `${diffMin} 分钟前`

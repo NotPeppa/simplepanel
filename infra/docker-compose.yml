@@ -1,29 +1,20 @@
-version: "3.9"
-
 services:
-  backend:
+  simplepanel:
+    image: ghcr.io/notpeppa/simplepanel:latest
     build:
-      context: ../backend
-    container_name: simplepanel-backend
-    working_dir: /app
+      context: ..
+      dockerfile: Dockerfile
+    container_name: simplepanel
+    restart: unless-stopped
     environment:
       APP_NAME: SimplePanel API
-      APP_ENV: dev
+      APP_ENV: prod
       APP_HOST: 0.0.0.0
       APP_PORT: 8000
-      SECRET_KEY: change-me
-      DATABASE_URL: sqlite:///./simplepanel.db
-      AWS_DEFAULT_REGION: us-east-1
+      SECRET_KEY: ${SECRET_KEY:-change-me}
+      DATABASE_URL: sqlite:////app/data/simplepanel.db
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
     ports:
-      - "8000:8000"
-
-  frontend:
-    build:
-      context: ../frontend
-    container_name: simplepanel-frontend
-    environment:
-      VITE_API_BASE: http://localhost:8000
-    ports:
-      - "5173:5173"
-    depends_on:
-      - backend
+      - "${PANEL_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data

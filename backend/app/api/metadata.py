@@ -14,6 +14,8 @@ def get_instance_options_endpoint(
     provider: str | None = None,
     resource_type: str | None = None,
     region: str | None = None,
+    regions_only: bool = False,
+    refresh: bool = False,
     session: Session = Depends(get_session),
 ):
     data = get_instance_options(
@@ -22,5 +24,7 @@ def get_instance_options_endpoint(
         provider=provider,
         resource_type=resource_type,
         region=region,
+        regions_only=regions_only,
+        refresh=refresh,
     )
     return {"code": 20000, "message": "ok", "data": data}

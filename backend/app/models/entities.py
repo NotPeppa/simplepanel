@@ -13,6 +13,15 @@ class CloudAccount(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
 
 
+class InstanceOptionsCache(SQLModel, table=True):
+    cache_key: str = Field(primary_key=True, max_length=512)
+    account_id: int = Field(index=True, foreign_key="cloudaccount.id")
+    resource_type: str = Field(index=True, max_length=30)
+    region: str = Field(index=True, max_length=50)
+    payload_json: str
+    updated_at: datetime = Field(default_factory=datetime.utcnow, nullable=False)
+
+
 class Instance(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     provider: str = Field(index=True, max_length=20)  # aws | do

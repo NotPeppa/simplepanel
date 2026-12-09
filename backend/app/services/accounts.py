@@ -4,7 +4,7 @@ import json
 from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from app.models.entities import AuditLog, CloudAccount, Instance
+from app.models.entities import AuditLog, CloudAccount, Instance, InstanceOptionsCache
 
 
 def create_account(session: Session, name: str, provider: str, credentials: dict) -> CloudAccount:
@@ -38,6 +38,8 @@ def delete_account(session: Session, account_id: int) -> dict:
     removed_instances = len(instances)
     for inst in instances:
         session.delete(inst)
+    for cached in session.exec(select(InstanceOptionsCache).where(InstanceOptionsCache.account_id == account_id)).all():
+        session.delete(cached)
 
     detail = f"name={account.name} provider={account.provider} removed_instances={removed_instances}"
     session.add(

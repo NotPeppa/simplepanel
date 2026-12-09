@@ -1,9 +1,12 @@
 import json
-from fastapi import APIRouter, BackgroundTasks, Body, Depends
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from sqlmodel import Session
 
 from app.core.database import get_session
 from app.core.security import require_api_key
+from app.schemas.common import format_utc_iso
 from app.schemas.instances import (
     InstanceCreateRequest,
     InstanceActionRequest,
@@ -26,6 +29,7 @@ from app.services.instances import (
 )
 from app.services.accounts import get_account, list_accounts
 from app.services.jobs import create_job, update_job, add_audit_log, find_active_sync_job
+from app.services.metadata import LIGHTSAIL_SUPPORTED_REGIONS
 from app.services.sync import refresh_instance
 from app.tasks.sync_runner import run_sync_job
 
@@ -56,7 +60,7 @@ def get_instances(
                 "ipv6_enabled": x.ipv6_enabled,
                 "account_id": x.account_id,
                 "metadata": json.loads(x.metadata_json or "{}"),
-                "updated_at": x.updated_at.isoformat() if x.updated_at else None,
+                "updated_at": format_utc_iso(x.updated_at),
             }
             for x in items
         ],
@@ -200,10 +204,43 @@ def post_instance_action(payload: InstanceActionRequest, session: Session = Depe
         raise
 
 
-def _enqueue_sync_job(session: Session, account, background_tasks: BackgroundTasks) -> dict:
+def _extract_sync_regions(region: str | None, regions: list[str] | None) -> list[str]:
+    merged: list[str] = []
+    if isinstance(region, str):
+        merged.append(region)
+    if isinstance(regions, list):
+        merged.extend(str(item or "") for item in regions)
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in merged:
+        code = raw.strip()
+        if code and code not in seen:
+            seen.add(code)
+            normalized.append(code)
+    return normalized
+
+
+def _enqueue_sync_job(
+    session: Session,
+    account,
+    background_tasks: BackgroundTasks,
+    resource_type: str = "all",
+    regions: list[str] | None = None,
+) -> dict:
+    selected_regions = regions or []
     active = find_active_sync_job(session, account.id)
     if active:
+        active_req = json.loads(active.request_payload or "{}")
+        active_scope = active_req.get("resource_type", "all")
+        active_regions = active_req.get("regions") or []
+        if active_scope != resource_type or active_regions != selected_regions:
+            scope_desc = f"{active_scope}" + (f" ({', '.join(active_regions)})" if active_regions else "")
+            raise HTTPException(status_code=409, detail=f"账号 {account.name} 正在同步 {scope_desc}，请等待任务完成")
         return {"account_id": account.id, "job_id": active.id}
+
+    request_payload: dict = {"account_id": account.id, "resource_type": resource_type}
+    if selected_regions:
+        request_payload["regions"] = selected_regions
 
     job = create_job(
         session,
@@ -211,9 +248,12 @@ def _enqueue_sync_job(session: Session, account, background_tasks: BackgroundTas
         action="sync",
         target_type="account",
         target_id=str(account.id),
-        request_payload={"account_id": account.id},
+        request_payload=request_payload,
     )
-    background_tasks.add_task(run_sync_job, account.id, job.id)
+    if selected_regions:
+        background_tasks.add_task(run_sync_job, account.id, job.id, resource_type, selected_regions)
+    else:
+        background_tasks.add_task(run_sync_job, account.id, job.id, resource_type)
     return {"account_id": account.id, "job_id": job.id}
 
 
@@ -221,16 +261,39 @@ def _enqueue_sync_job(session: Session, account, background_tasks: BackgroundTas
 def post_sync_instances(
     background_tasks: BackgroundTasks,
     account_id: int | None = Body(default=None, embed=True),
+    resource_type: Literal["all", "ec2", "lightsail"] = Body(default="all", embed=True),
+    region: str | None = Body(default=None, embed=True),
+    regions: list[str] | None = Body(default=None, embed=True),
     session: Session = Depends(get_session),
 ):
+    selected_regions = _extract_sync_regions(region, regions)
     jobs: list[dict] = []
     if account_id:
         account = get_account(session, account_id)
         if not account:
             return {"code": 40400, "message": "account not found", "data": {"jobs": []}}
-        jobs.append(_enqueue_sync_job(session, account, background_tasks))
+        if resource_type != "all" and account.provider != "aws":
+            raise HTTPException(status_code=400, detail="EC2 / Lightsail 同步仅适用于 AWS 账号")
+        if selected_regions and account.provider != "aws":
+            raise HTTPException(status_code=400, detail="指定区域同步仅适用于 AWS 账号")
+        if selected_regions and resource_type == "lightsail":
+            unsupported = [r for r in selected_regions if r not in LIGHTSAIL_SUPPORTED_REGIONS]
+            if unsupported:
+                raise HTTPException(status_code=400, detail=f"{', '.join(unsupported)} 不是 Lightsail 支持的区域")
+        jobs.append(_enqueue_sync_job(session, account, background_tasks, resource_type, selected_regions))
     else:
-        for account in list_accounts(session):
+        if resource_type != "all":
+            raise HTTPException(status_code=400, detail="选择 EC2 / Lightsail 同步时必须指定 AWS 账号")
+        if selected_regions:
+            raise HTTPException(status_code=400, detail="指定区域同步时必须指定 AWS 账号")
+        accounts = list_accounts(session)
+        for account in accounts:
+            active = find_active_sync_job(session, account.id)
+            if active:
+                active_req = json.loads(active.request_payload or "{}")
+                if active_req.get("resource_type", "all") != "all" or active_req.get("regions"):
+                    raise HTTPException(status_code=409, detail=f"账号 {account.name} 正在进行局部同步，请等待任务完成")
+        for account in accounts:
             jobs.append(_enqueue_sync_job(session, account, background_tasks))
     return {"code": 20000, "message": "accepted", "data": {"jobs": jobs}}
 
@@ -347,6 +410,7 @@ def post_add_lightsail_rule(payload: SecurityGroupRuleAddRequest, session: Sessi
         from_port=payload.from_port,
         to_port=payload.to_port,
         cidr=payload.cidr,
+        cidr_ipv6=payload.cidr_ipv6,
     )
     add_audit_log(
         session,
@@ -372,6 +436,7 @@ def post_remove_lightsail_rule(payload: SecurityGroupRuleDeleteRequest, session:
         from_port=payload.from_port,
         to_port=payload.to_port,
         cidr=payload.cidr,
+        cidr_ipv6=payload.cidr_ipv6,
     )
     add_audit_log(
         session,

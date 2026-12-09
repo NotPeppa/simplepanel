@@ -1,26 +1,43 @@
 const variants = {
   primary:
-    'border-violet-500/40 bg-violet-600/80 text-violet-50 hover:bg-violet-600 focus-visible:ring-violet-400/60',
+    'border-brand-600/80 bg-gradient-to-b from-brand-500 to-brand-600 text-white shadow-sm hover:from-brand-400 hover:to-brand-500 active:from-brand-600 active:to-brand-700 focus-visible:ring-brand-500/50',
   secondary:
-    'border-zinc-700 bg-zinc-900 text-zinc-100 hover:border-zinc-600 hover:bg-zinc-800 focus-visible:ring-zinc-500/50',
+    'border-panel-border bg-surface-2 text-ink hover:border-panel-border-strong hover:bg-surface-3 focus-visible:ring-brand-500/40',
   ghost:
-    'border-transparent bg-transparent text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 focus-visible:ring-zinc-500/40',
+    'border-transparent bg-transparent text-ink-muted hover:bg-surface-3 hover:text-ink focus-visible:ring-brand-500/40',
   outline:
-    'border-zinc-700 bg-transparent text-zinc-200 hover:border-zinc-500 hover:bg-zinc-900 focus-visible:ring-zinc-500/40',
+    'border-panel-border bg-surface/60 text-ink-secondary hover:border-panel-border-strong hover:bg-surface-2 hover:text-ink focus-visible:ring-brand-500/40',
   success:
-    'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 focus-visible:ring-emerald-400/50',
+    'border-emerald-500/35 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300 focus-visible:ring-emerald-500/45',
   warning:
-    'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 focus-visible:ring-amber-400/50',
+    'border-amber-500/35 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300 focus-visible:ring-amber-500/45',
   danger:
-    'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 focus-visible:ring-rose-400/50',
+    'border-rose-500/35 bg-rose-500/15 text-rose-700 hover:bg-rose-500/25 dark:text-rose-300 focus-visible:ring-rose-500/45',
   info:
-    'border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 focus-visible:ring-sky-400/50',
+    'border-brand-500/35 bg-brand-500/15 text-brand-700 hover:bg-brand-500/25 dark:text-brand-300 focus-visible:ring-brand-500/45',
 }
 
 const sizes = {
-  sm: 'min-h-9 px-2.5 py-1.5 text-xs',
-  md: 'min-h-10 px-3 py-2 text-sm',
-  lg: 'min-h-11 px-4 py-2.5 text-sm',
+  xs: 'min-h-7 px-2.5 py-1 text-xs rounded-lg',
+  sm: 'min-h-[34px] px-3 py-1.5 text-xs rounded-lg',
+  md: 'min-h-10 px-3.5 py-2 text-sm rounded-xl',
+  lg: 'min-h-11 px-5 py-2.5 text-sm rounded-xl',
+}
+
+function Spinner({ size = 14 }) {
+  return (
+    <svg
+      className="animate-spin"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3.5" />
+      <path className="opacity-90" d="M4 12a8 8 0 0 1 8-8" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" />
+    </svg>
+  )
 }
 
 export default function Button({
@@ -38,8 +55,8 @@ export default function Button({
       type={type}
       disabled={disabled || loading}
       className={[
-        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border font-semibold transition-all duration-200',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950',
+        'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 border font-semibold tracking-tight transition-all duration-150',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas',
         'disabled:cursor-not-allowed disabled:opacity-50',
         variants[variant] || variants.primary,
         sizes[size] || sizes.md,
@@ -47,7 +64,8 @@ export default function Button({
       ].join(' ')}
       {...props}
     >
-      {loading ? '处理中...' : children}
+      {loading ? <Spinner /> : null}
+      {loading ? '处理中' : children}
     </button>
   )
 }
